@@ -85,7 +85,9 @@ ClassGetText g_ClassGetNamespace = nullptr;
 ValueHook<int> g_RunCoins(9999), g_RunKeys(99), g_ScoreMultiplier(50);
 ValueHook<int> g_WalletCoins(9999), g_WalletKeys(99);
 ValueHook<bool> g_CharacterCheck(true), g_BoardCheck(true), g_FeatureCheck(true);
-ValueHook<bool> g_FreeRevive(true), g_SkipInterstitial(true);
+ValueHook<bool> g_FreeRevive(true), g_SkipInterstitial(true), g_AutoRevive(true);
+using ReviveWithKeys = void (*)(void*, const void*);
+ReviveWithKeys g_ReviveWithKeys = nullptr;
 ValueHook<int> g_MissionBoost(10);
 ValueHook<float> g_TimeScale(0.5f);
 using GetTimeScale = float (*)(int, const void*);
@@ -205,6 +207,17 @@ int HookReviveCost(void* instance, float runTime, const void* method) {
     if (!original) return 0;
     if (instance && g_FreeRevive.enabled.load(std::memory_order_relaxed)) return 0;
     return original(instance, runTime, method);
+}
+
+// Run the game's own key-revive action after the base screen has prepared.
+// It remains subject to the game's normal key availability and state checks.
+void HookReviveScreenPrepare(void* instance, const void* method) {
+    using Original = void (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_AutoRevive));
+    if (!original) return;
+    original(instance, method);
+    if (instance && g_AutoRevive.enabled.load(std::memory_order_relaxed))
+        g_ReviveWithKeys(instance, nullptr);
 }
 
 // Apply a bounded multiplier only to positive additive objective progress.
@@ -451,6 +464,7 @@ void RenderUI() {
     ImGui::Separator();
     if (ImGui::CollapsingHeader("Game Flow", ImGuiTreeNodeFlags_DefaultOpen)) {
         BoolHookControl("Free Revive", g_FreeRevive);
+        BoolHookControl("Auto Revive (Keys)", g_AutoRevive);
         IntHookControl("Mission Boost", "##missionboost", g_MissionBoost);
         IntHookControl("Score Multiplier", "##scoremultiplier", g_ScoreMultiplier);
         FloatHookControl("Run Distance (Read)", "##distance", g_Distance, 0.0f, 100000.0f);
@@ -810,6 +824,11 @@ void* hack_thread(void*) {
         InstallValueHook(g_BoardCheck, 0x2396040, reinterpret_cast<void*>(HookBoardCheck));
         InstallValueHook(g_FeatureCheck, 0x235010C, reinterpret_cast<void*>(HookFeatureCheck));
         InstallValueHook(g_FreeRevive, 0x22C0840, reinterpret_cast<void*>(HookReviveCost));
+        const uintptr_t reviveWithKeys = getAbsoluteAddress("libil2cpp.so", 0x218034C);
+        if (IsExecutableTarget(reviveWithKeys, 4)) {
+            g_ReviveWithKeys = reinterpret_cast<ReviveWithKeys>(reviveWithKeys);
+            InstallValueHook(g_AutoRevive, 0x217F118, reinterpret_cast<void*>(HookReviveScreenPrepare));
+        }
         InstallValueHook(g_MissionBoost, 0x246D408, reinterpret_cast<void*>(HookMissionProgress));
         InstallValueHook(g_SkipInterstitial, 0x23814E4, reinterpret_cast<void*>(HookInterstitialCheck));
         const uintptr_t getScale = getAbsoluteAddress("libil2cpp.so", 0x22D8628);

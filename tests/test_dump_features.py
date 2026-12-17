@@ -1,6 +1,8 @@
 """Validate that added native targets still match this dump, not the game binary."""
 import pathlib
 import re
+import subprocess
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -21,6 +23,8 @@ class DumpTargetsTest(unittest.TestCase):
             ('FeatureUnlockManager', 'public bool IsFeatureUnlocked(FeatureKind featureKind)', '235010C'),
             ('AdPlacementsManager', 'public bool ShouldShowInterstitial(string placementId)', '23814E4'),
             ('MainReviveSystem', 'public int GetReviveCost(float runTime)', '22C0840'),
+            ('RunReviveScreen', 'protected override void OnPrepare()', '217F118'),
+            ('RunReviveScreen', 'public void ReviveWithKeys()', '218034C'),
             ('MissionsManager', 'private void HandleObjectiveProgress(Objective objective, ChangeMode mode, int value)', '246D408'),
             ('TimeScaleController', 'public static float GetTimeScale(TimeScaleKey key)', '22D8628'),
             ('TimeScaleController', 'public static void ChangeTimeScale(TimeScaleKey key, float target, float duration = 0)', '22D82B4'),
@@ -40,6 +44,38 @@ class DumpTargetsTest(unittest.TestCase):
                 self.assertEqual(len(matches), 1)
                 self.assertEqual(classes[matches[0]], cls)
                 self.assertIn(f'0x{rva}', self.native)
+
+    def test_auto_revive_hook_order_and_bypass(self):
+        match = re.search(r'void HookReviveScreenPrepare\([^\n]*\) \{[\s\S]*?\n\}', self.native)
+        self.assertIsNotNone(match)
+        harness = r"""
+#include <atomic>
+#include <cassert>
+template <typename T> struct ValueHook { std::atomic<bool> enabled{false}; void* original = nullptr; };
+ValueHook<bool> g_AutoRevive;
+template <typename T> void* GetHookOriginal(ValueHook<T>& h) { return h.original; }
+using ReviveWithKeys = void (*)(void*, const void*);
+ReviveWithKeys g_ReviveWithKeys = nullptr;
+int stage = 0;
+void original(void*, const void*) { assert(stage == 0); stage = 1; }
+void revive(void*, const void*) { assert(stage == 1); stage = 2; }
+""" + match.group(0) + r"""
+int main() {
+    g_AutoRevive.original = reinterpret_cast<void*>(original);
+    g_ReviveWithKeys = revive;
+    void* instance = reinterpret_cast<void*>(1);
+    HookReviveScreenPrepare(instance, nullptr); assert(stage == 1);
+    stage = 0; g_AutoRevive.enabled = true;
+    HookReviveScreenPrepare(instance, nullptr); assert(stage == 2);
+    stage = 0; HookReviveScreenPrepare(nullptr, nullptr); assert(stage == 1);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            source = pathlib.Path(tmp) / 'revive.cpp'
+            executable = pathlib.Path(tmp) / 'revive-test'
+            source.write_text(harness, encoding='utf-8')
+            subprocess.run(['g++', '-std=c++17', str(source), '-o', str(executable)], check=True)
+            subprocess.run([str(executable)], check=True)
 
     def test_progress_and_time_enums(self):
         text = '\n'.join(self.lines)
