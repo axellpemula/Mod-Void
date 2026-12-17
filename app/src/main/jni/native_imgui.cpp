@@ -2,6 +2,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <float.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,6 +77,8 @@ ValueHook<float> g_PowerDuration(120.0f), g_Fov(75.0f), g_Distance(1000.0f);
 ValueHook<int> g_RunCoins(9999), g_RunKeys(99), g_ScoreMultiplier(50);
 ValueHook<int> g_WalletCoins(9999), g_WalletKeys(99);
 ValueHook<bool> g_CharacterCheck(true), g_BoardCheck(true), g_FeatureCheck(true);
+ValueHook<bool> g_FreeRevive(true);
+ValueHook<int> g_MissionBoost(10);
 ValueHook<float> g_TimeScale(0.5f);
 using GetTimeScale = float (*)(int, const void*);
 using ChangeTimeScale = void (*)(int, float, float, const void*);
@@ -164,6 +167,29 @@ bool HookFeatureCheck(void* instance, int kind, const void* method) {
     if (!original) return false;
     if (instance && g_FeatureCheck.enabled.load(std::memory_order_relaxed)) return true;
     return original(instance, kind, method);
+}
+
+// Override only the cost query; the normal revive flow still handles state.
+int HookReviveCost(void* instance, float runTime, const void* method) {
+    using Original = int (*)(void*, float, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_FreeRevive));
+    if (!original) return 0;
+    if (instance && g_FreeRevive.enabled.load(std::memory_order_relaxed)) return 0;
+    return original(instance, runTime, method);
+}
+
+// Apply a bounded multiplier only to positive additive objective progress.
+// Set/reset and ChangeIfHigher events keep their original semantics.
+void HookMissionProgress(void* instance, void* objective, int mode, int value, const void* method) {
+    using Original = void (*)(void*, void*, int, int, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_MissionBoost));
+    if (!original) return;
+    if (instance && objective && mode == 0 && value > 0 &&
+        g_MissionBoost.enabled.load(std::memory_order_relaxed)) {
+        int multiplier = std::min(1000, std::max(1, g_MissionBoost.value.load(std::memory_order_relaxed)));
+        value = value > INT_MAX / multiplier ? INT_MAX : value * multiplier;
+    }
+    original(instance, objective, mode, value, method);
 }
 
 // Apply the game's Debug key from its own update thread. Other time-scale keys,
@@ -379,6 +405,8 @@ void RenderUI() {
     }
     ImGui::Separator();
     if (ImGui::CollapsingHeader("Game Flow", ImGuiTreeNodeFlags_DefaultOpen)) {
+        BoolHookControl("Free Revive", g_FreeRevive);
+        IntHookControl("Mission Boost", "##missionboost", g_MissionBoost);
         IntHookControl("Score Multiplier", "##scoremultiplier", g_ScoreMultiplier);
         FloatHookControl("Run Distance (Read)", "##distance", g_Distance, 0.0f, 100000.0f);
         FloatHookControl("Time Scale", "##timescale", g_TimeScale, 0.1f, 2.0f);
@@ -722,6 +750,8 @@ void* hack_thread(void*) {
         InstallValueHook(g_CharacterCheck, 0x23B6518, reinterpret_cast<void*>(HookCharacterCheck));
         InstallValueHook(g_BoardCheck, 0x2396040, reinterpret_cast<void*>(HookBoardCheck));
         InstallValueHook(g_FeatureCheck, 0x235010C, reinterpret_cast<void*>(HookFeatureCheck));
+        InstallValueHook(g_FreeRevive, 0x22C0840, reinterpret_cast<void*>(HookReviveCost));
+        InstallValueHook(g_MissionBoost, 0x246D408, reinterpret_cast<void*>(HookMissionProgress));
         const uintptr_t getScale = getAbsoluteAddress("libil2cpp.so", 0x22D8628);
         const uintptr_t changeScale = getAbsoluteAddress("libil2cpp.so", 0x22D82B4);
         if (IsExecutableTarget(getScale, 4) && IsExecutableTarget(changeScale, 4)) {
