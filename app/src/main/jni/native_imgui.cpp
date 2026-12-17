@@ -75,6 +75,16 @@ ValueHook<float> g_LaneDuration(0.1f), g_AirJumpHeight(10.0f), g_DiveSpeed(20.0f
 ValueHook<float> g_PowerDuration(120.0f), g_Fov(75.0f), g_Distance(1000.0f);
 ValueHook<int> g_RunCoins(9999), g_RunKeys(99), g_ScoreMultiplier(50);
 ValueHook<int> g_WalletCoins(9999), g_WalletKeys(99);
+ValueHook<bool> g_CharacterCheck(true), g_BoardCheck(true), g_FeatureCheck(true);
+ValueHook<float> g_TimeScale(0.5f);
+using GetTimeScale = float (*)(int, const void*);
+using ChangeTimeScale = void (*)(int, float, float, const void*);
+GetTimeScale g_GetTimeScale = nullptr;
+ChangeTimeScale g_ChangeTimeScale = nullptr;
+// TimeScaleController.Update owns these values on the game thread.
+bool g_TimeScaleApplied = false;
+float g_PreviousDebugScale = 1.0f;
+float g_LastDebugScale = 1.0f;
 
 template <typename T> void* GetHookOriginal(ValueHook<T>& state) {
     void* original = state.original.load(std::memory_order_acquire);
@@ -129,6 +139,61 @@ int HookWalletCurrency(void* instance, int type, const void* method) {
     if (instance && state && state->enabled.load(std::memory_order_relaxed))
         return state->value.load(std::memory_order_relaxed);
     return reinterpret_cast<Original>(original)(instance, type, method);
+}
+
+// These checks do not grant ownership or create missing character/board data.
+bool HookCharacterCheck(void* instance, void* character, void* skin, const void* method) {
+    using Original = bool (*)(void*, void*, void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_CharacterCheck));
+    if (!original) return false;
+    if (instance && character && skin && g_CharacterCheck.enabled.load(std::memory_order_relaxed)) return true;
+    return original(instance, character, skin, method);
+}
+
+bool HookBoardCheck(void* instance, void* board, void* upgrade, const void* method) {
+    using Original = bool (*)(void*, void*, void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_BoardCheck));
+    if (!original) return false;
+    if (instance && board && upgrade && g_BoardCheck.enabled.load(std::memory_order_relaxed)) return true;
+    return original(instance, board, upgrade, method);
+}
+
+bool HookFeatureCheck(void* instance, int kind, const void* method) {
+    using Original = bool (*)(void*, int, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_FeatureCheck));
+    if (!original) return false;
+    if (instance && g_FeatureCheck.enabled.load(std::memory_order_relaxed)) return true;
+    return original(instance, kind, method);
+}
+
+// Apply the game's Debug key from its own update thread. Other time-scale keys,
+// including pause, remain under the game's control.
+void HookTimeScaleUpdate(float delta, const void* method) {
+    using Original = void (*)(float, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_TimeScale));
+    if (!original) return;
+    original(delta, method);
+    const bool enabled = g_TimeScale.enabled.load(std::memory_order_relaxed);
+    constexpr int debugKey = 4; // TimeScaleKey.Debug
+    if (enabled) {
+        const float requested = g_TimeScale.value.load(std::memory_order_relaxed);
+        const float current = g_GetTimeScale(debugKey, nullptr);
+        if (!g_TimeScaleApplied) {
+            g_PreviousDebugScale = current;
+            g_TimeScaleApplied = true;
+            g_LastDebugScale = -1.0f;
+        } else if (current != g_LastDebugScale) {
+            // Preserve a newer debug-key value set by the game or another tool.
+            g_PreviousDebugScale = current;
+        }
+        if (requested != current) {
+            g_ChangeTimeScale(debugKey, requested, 0.0f, nullptr);
+        }
+        g_LastDebugScale = requested;
+    } else if (g_TimeScaleApplied) {
+        g_ChangeTimeScale(debugKey, g_PreviousDebugScale, 0.0f, nullptr);
+        g_TimeScaleApplied = false;
+    }
 }
 
 // Do not read an RVA outside a readable executable libil2cpp mapping. This is
@@ -198,6 +263,13 @@ void IntHookControl(const char* label, const char* id, ValueHook<int>& state) {
         if (ImGui::InputInt(id, &value)) state.value.store(std::max(0, value), std::memory_order_relaxed);
         ImGui::PopItemWidth();
     }
+    ImGui::EndDisabled();
+}
+
+void BoolHookControl(const char* label, ValueHook<bool>& state) {
+    bool enabled = state.enabled.load(std::memory_order_relaxed);
+    ImGui::BeginDisabled(!state.available);
+    if (ImGui::Checkbox(label, &enabled)) state.enabled.store(enabled, std::memory_order_relaxed);
     ImGui::EndDisabled();
 }
 
@@ -297,6 +369,9 @@ void RenderUI() {
         IntHookControl("Run Keys", "##runkeys", g_RunKeys);
         IntHookControl("Wallet Coins (Read)", "##walletcoins", g_WalletCoins);
         IntHookControl("Wallet Keys (Read)", "##walletkeys", g_WalletKeys);
+        BoolHookControl("Character Check", g_CharacterCheck);
+        BoolHookControl("Board Check", g_BoardCheck);
+        BoolHookControl("Feature Check", g_FeatureCheck);
     }
     ImGui::Separator();
     if (ImGui::CollapsingHeader("Power-ups", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -306,6 +381,7 @@ void RenderUI() {
     if (ImGui::CollapsingHeader("Game Flow", ImGuiTreeNodeFlags_DefaultOpen)) {
         IntHookControl("Score Multiplier", "##scoremultiplier", g_ScoreMultiplier);
         FloatHookControl("Run Distance (Read)", "##distance", g_Distance, 0.0f, 100000.0f);
+        FloatHookControl("Time Scale", "##timescale", g_TimeScale, 0.1f, 2.0f);
     }
     ImGui::Separator();
     if (ImGui::CollapsingHeader("Misc", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -643,6 +719,16 @@ void* hack_thread(void*) {
         InstallValueHook(g_PowerDuration, 0x1F346BC, reinterpret_cast<void*>(HookPowerDuration));
         InstallValueHook(g_Distance, 0x1FBD394, reinterpret_cast<void*>(HookDistance));
         InstallValueHook(g_Fov, 0x1F5F940, reinterpret_cast<void*>(HookFov));
+        InstallValueHook(g_CharacterCheck, 0x23B6518, reinterpret_cast<void*>(HookCharacterCheck));
+        InstallValueHook(g_BoardCheck, 0x2396040, reinterpret_cast<void*>(HookBoardCheck));
+        InstallValueHook(g_FeatureCheck, 0x235010C, reinterpret_cast<void*>(HookFeatureCheck));
+        const uintptr_t getScale = getAbsoluteAddress("libil2cpp.so", 0x22D8628);
+        const uintptr_t changeScale = getAbsoluteAddress("libil2cpp.so", 0x22D82B4);
+        if (IsExecutableTarget(getScale, 4) && IsExecutableTarget(changeScale, 4)) {
+            g_GetTimeScale = reinterpret_cast<GetTimeScale>(getScale);
+            g_ChangeTimeScale = reinterpret_cast<ChangeTimeScale>(changeScale);
+            InstallValueHook(g_TimeScale, 0x22D86A8, reinterpret_cast<void*>(HookTimeScaleUpdate));
+        }
         g_PatchesReady = true;
     }
     pthread_mutex_unlock(&g_ContextMutex);

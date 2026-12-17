@@ -23,6 +23,10 @@
 | Power Duration | PowerConfig | public float GetDuration(int level) | 0x1F346BC | hook / bypass | 6666 |
 | Run Distance (Read) | RunSessionData | public float get_Distance() | 0x1FBD394 | hook / bypass | 58928 |
 | FOV | CameraConfig | public float get_FieldOfView() | 0x1F5F940 | hook / bypass | 44943 |
+| Character Check | CharactersManager | public bool IsAvailable(string characterId, string skinId) | 0x23B6518 | hook / bypass | 187636 |
+| Board Check | BoardsManager | public bool IsAvailable(string boardId, string upgrade) | 0x2396040 | hook / bypass | 185664 |
+| Feature Check | FeatureUnlockManager | public bool IsFeatureUnlocked(FeatureKind featureKind) | 0x235010C | hook / bypass | 178104 |
+| Time Scale | TimeScaleController | public static void Update(float unscaledDeltaTime) | 0x22D86A8 | hook; debug-key `GetTimeScale` / `ChangeTimeScale` | 164259 |
 
 Belum diverifikasi: kesesuaian dump terhadap binary game sebenarnya, keamanan panjang prologue dan alias RVA, ABI saat runtime, efek fitur, dan perpindahan scene. Repo tidak menyertakan libil2cpp.so target. Jangan menggunakan offset ini pada build lain.
 
@@ -43,7 +47,7 @@ Semua pada `CharacterMotorAbilities`, kecuali disebut lain. Teknik float yang di
 | Lower collision flag | bool get_NoLowerCollision() | 0x1F4BFDC | 11534 | patch, diimplementasikan |
 | Corner collision flag | bool get_NoCornerCollision() | 0x1F4BBE8 | 11537 | patch, diimplementasikan |
 
-Baris kandidat float harus diverifikasi ulang sebelum implementasi; lima kandidat tambahan (air jump height, dive speed, roll duration, dan kedua collision flag) kini diimplementasikan. `UserSettings.getSoftCurrencyAmount` dan dua RVA contoh `0xCB77D8` / `0x1F30D2C` tidak ditemukan di dump ini. Override coin/key run dan wallet mengubah hasil getter, bukan saldo tersimpan. Power Duration mengubah durasi yang diminta dari config dan dapat tidak mengubah power-up yang sudah aktif. Fitur revive, time scale, kosmetik, misi, iklan, dan lead lainnya belum diimplementasikan. Getter `ReviveStateContext.get_CanRevive()` ada, tetapi memaksakannya berisiko memintas penyiapan state revive, sehingga tidak digunakan.
+Baris kandidat float harus diverifikasi ulang sebelum implementasi; lima kandidat tambahan (air jump height, dive speed, roll duration, dan kedua collision flag) kini diimplementasikan. `UserSettings.getSoftCurrencyAmount` dan dua RVA contoh `0xCB77D8` / `0x1F30D2C` tidak ditemukan di dump ini. Override coin/key run dan wallet mengubah hasil getter, bukan saldo tersimpan. Power Duration mengubah durasi yang diminta dari config dan dapat tidak mengubah power-up yang sudah aktif. Character Check dan Board Check hanya mem-bypass pemeriksaan, bukan menambahkan kepemilikan/aset. Feature Check hanya mencakup overload `FeatureKind`. Time Scale memakai key Debug dan mencoba mengembalikan nilai sebelumnya saat OFF; efek pause dan pergantian scene belum diuji. Fitur revive, penyimpanan kosmetik, misi, iklan, dan lead lainnya belum diimplementasikan. Getter `ReviveStateContext.get_CanRevive()` ada, tetapi memaksakannya berisiko memintas penyiapan state revive, sehingga tidak digunakan.
 
 ## Build dan QA
 
@@ -51,4 +55,4 @@ Build memakai AGP 7.4.2, Gradle 7.6, JDK 11, compile SDK 33 dan NDK 25.2.9519653
 
 Draft PR #2: run [50098158754](https://github.com/axellpemula/Mod-Void/actions/runs/50098158754) sukses pada commit `1bd06f8`, dengan artifact `Mod-Void-debug-11` (arsip 1.008.078 byte; bukan ukuran APK yang belum dikompresi). Unduh dari bagian Artifacts di halaman run tab Actions. Workflow mencatat ukuran APK pada annotation untuk run berikutnya.
 
-`git diff --check` dijalankan. Belum ada pengujian perangkat untuk toggle ON/OFF, perpindahan scene, tata letak, atau efek dan keamanan hook. Getter coin/key hanya mengubah nilai yang dibaca, bukan saldo permanen. Dump belum dicocokkan dengan binary game target sehingga fitur tidak boleh dianggap terverifikasi saat runtime.
+`git diff --check` dijalankan. Pengguna melaporkan APK sebelumnya berjalan, tetapi belum ada bukti pengujian tiap toggle baru, perpindahan scene, tata letak, atau efek dan keamanan hook. Getter coin/key hanya mengubah nilai yang dibaca, bukan saldo permanen. Dump belum dicocokkan dengan binary game target sehingga fitur tidak boleh dianggap terverifikasi saat runtime.

@@ -1,0 +1,47 @@
+"""Validate that added native targets still match this dump, not the game binary."""
+import pathlib
+import re
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+class DumpTargetsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.lines = (ROOT / 'dump.cs').read_text(encoding='utf-8').splitlines()
+        cls.native = (ROOT / 'app/src/main/jni/native_imgui.cpp').read_text(encoding='utf-8')
+
+    def test_targets(self):
+        targets = [
+            ('CharactersManager', 'public bool IsAvailable(string characterId, string skinId)', '23B6518'),
+            ('BoardsManager', 'public bool IsAvailable(string boardId, string upgrade)', '2396040'),
+            ('FeatureUnlockManager', 'public bool IsFeatureUnlocked(FeatureKind featureKind)', '235010C'),
+            ('TimeScaleController', 'public static float GetTimeScale(TimeScaleKey key)', '22D8628'),
+            ('TimeScaleController', 'public static void ChangeTimeScale(TimeScaleKey key, float target, float duration = 0)', '22D82B4'),
+            ('TimeScaleController', 'public static void Update(float unscaledDeltaTime)', '22D86A8'),
+        ]
+        classes = []
+        current = ''
+        for line in self.lines:
+            match = re.search(r'\b(?:class|struct|interface|enum)\s+(\w+)', line)
+            if match and 'TypeDefIndex:' in line:
+                current = match.group(1)
+            classes.append(current)
+        for cls, signature, rva in targets:
+            with self.subTest(signature=signature):
+                matches = [i for i, line in enumerate(self.lines)
+                           if signature in line and i > 0 and f'RVA: 0x{rva} ' in self.lines[i - 1]]
+                self.assertEqual(len(matches), 1)
+                self.assertEqual(classes[matches[0]], cls)
+                self.assertIn(f'0x{rva}', self.native)
+
+    def test_requested_menu_text(self):
+        for removed in ('RVA hanya untuk build', 'Viewport:', 'Override getter saat run'):
+            self.assertNotIn(removed, self.native)
+        self.assertIn('Jump No Limit', self.native)
+        self.assertLess(self.native.index('FPS: %.1f'), self.native.index('CollapsingHeader("Player"'))
+
+
+if __name__ == '__main__':
+    unittest.main()
