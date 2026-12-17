@@ -47,6 +47,12 @@ double g_Time = 0.0;
 char g_IniPath[512] = {0};
 
 std::atomic<bool> g_StopHackThread(false);
+bool g_LicenseValid = false;
+char g_LicenseInput[129] = {};
+std::string g_LicenseMessage;
+int g_LicenseAction = 0;
+int64_t g_LicenseExpiryMs = 0;
+double g_LicenseDeadline = 0;
 
 // Patch state is accessed under g_ContextMutex by the render and setup threads.
 ImVec4 g_ClearColor = ImVec4(0.94f, 0.94f, 0.94f, 1.00f);
@@ -454,6 +460,30 @@ double GetMonotonicTimeSeconds() {
 
 
 
+// Called under g_ContextMutex whenever authorization is lost.
+void DisableLicensedFeatures() {
+    g_Speed.enabled = false; g_Gravity.enabled = false; g_JumpHeight.enabled = false;
+    g_LaneDuration.enabled = false; g_AirJumpHeight.enabled = false; g_DiveSpeed.enabled = false;
+    g_RollDuration.enabled = false; g_PowerDuration.enabled = false; g_Distance.enabled = false;
+    g_MagnetTime.enabled = false; g_JetpackTime.enabled = false; g_SneakerTime.enabled = false;
+    g_BoardTime.enabled = false; g_ScoreBoostTime.enabled = false; g_DoubleScoreTime.enabled = false;
+    g_JetpackSpeed.enabled = false; g_ScoreMultiplier.enabled = false;
+    g_FreeCurrencyPurchase.enabled = false; g_FreeRevive.enabled = false; g_AutoRevive.enabled = false;
+    g_SkipInterstitial.enabled = false; g_MissionBoost.enabled = false; g_TimeScale.enabled = false;
+    g_QueuedCoins.store(-1); g_QueuedKeys.store(-1);
+    struct PatchState { bool* on; MemoryPatch* patch; };
+    PatchState patches[] = {{&isJumpLimit, &hexPatches.JumpLimit},
+                            {&isNoLowerCollision, &hexPatches.NoLowerCollision},
+                            {&isNoCornerCollision, &hexPatches.NoCornerCollision}};
+    for (auto& p : patches) {
+        if (*p.on && p.patch->isValid() && p.patch->Restore()) {
+            char* begin = reinterpret_cast<char*>(p.patch->get_TargetAddress());
+            __builtin___clear_cache(begin, begin + p.patch->get_PatchSize());
+            *p.on = false;
+        }
+    }
+}
+
 void RenderUI() {
     ImGuiIO& io = ImGui::GetIO();
 
@@ -491,8 +521,31 @@ void RenderUI() {
         }
     }
 
+    if (!g_LicenseValid) {
+        ImGui::InputText("Key", g_LicenseInput, sizeof(g_LicenseInput),
+                         ImGuiInputTextFlags_CharsUppercase | ImGuiInputTextFlags_Password);
+        if (ImGui::Button("Paste")) g_LicenseAction = 1;
+        ImGui::SameLine();
+        if (ImGui::Button("Login")) { g_LicenseAction = 2; g_LicenseMessage = "Memvalidasi..."; }
+        if (!g_LicenseMessage.empty()) ImGui::TextWrapped("%s", g_LicenseMessage.c_str());
+        ImGui::End();
+        return;
+    }
     if (!g_PatchesReady) ImGui::TextWrapped("Menunggu libil2cpp.so (arm64).");
     ImGui::Text("FPS: %.1f", io.Framerate);
+    if (g_LicenseExpiryMs == 0) ImGui::TextUnformatted("Exp: Permanent");
+    else {
+        double left = std::max(0.0, g_LicenseDeadline - GetMonotonicTimeSeconds());
+        if (left >= 86400.0) {
+            time_t expiration = static_cast<time_t>(g_LicenseExpiryMs / 1000);
+            struct tm local = {};
+            localtime_r(&expiration, &local);
+            ImGui::Text("Exp: %02d-%02d-%04d", local.tm_mday, local.tm_mon + 1, local.tm_year + 1900);
+        } else {
+            int seconds = static_cast<int>(left);
+            ImGui::Text("Exp: %02d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60);
+        }
+    }
     ImGui::Separator();
     if (ImGui::CollapsingHeader("Player", ImGuiTreeNodeFlags_DefaultOpen)) {
         PatchCheckbox("Jump No Limit", &isJumpLimit, hexPatches.JumpLimit);
@@ -556,6 +609,54 @@ void RenderUI() {
 } // namespace
 
 extern "C" {
+
+JNIEXPORT jint JNICALL
+Java_com_aide_imgui_ImGuiGLSurfaceView_nativeLicenseAction(JNIEnv*, jclass, jlong viewId) {
+    pthread_mutex_lock(&g_ContextMutex);
+    int action = g_ActiveViewId == viewId ? g_LicenseAction : 0;
+    if (action) g_LicenseAction = 0;
+    pthread_mutex_unlock(&g_ContextMutex);
+    return action;
+}
+JNIEXPORT jstring JNICALL
+Java_com_aide_imgui_ImGuiGLSurfaceView_nativeLicenseKey(JNIEnv* env, jclass, jlong viewId) {
+    pthread_mutex_lock(&g_ContextMutex);
+    jstring key = env->NewStringUTF(g_ActiveViewId == viewId ? g_LicenseInput : "");
+    pthread_mutex_unlock(&g_ContextMutex);
+    return key;
+}
+JNIEXPORT void JNICALL
+Java_com_aide_imgui_ImGuiGLSurfaceView_nativeLicensePaste(JNIEnv* env, jclass, jlong viewId, jstring text) {
+    if (!text) return;
+    const char* value = env->GetStringUTFChars(text, nullptr);
+    if (!value) return;
+    pthread_mutex_lock(&g_ContextMutex);
+    if (g_ActiveViewId == viewId && !g_LicenseValid) {
+        if (strlen(value) >= sizeof(g_LicenseInput)) g_LicenseMessage = "Key terlalu panjang";
+        else snprintf(g_LicenseInput, sizeof(g_LicenseInput), "%s", value);
+    }
+    pthread_mutex_unlock(&g_ContextMutex);
+    env->ReleaseStringUTFChars(text, value);
+}
+JNIEXPORT void JNICALL
+Java_com_aide_imgui_ImGuiGLSurfaceView_nativeLicenseState(JNIEnv* env, jclass, jboolean valid,
+                                                          jstring message, jlong expiry, jlong remaining) {
+    const char* chars = message ? env->GetStringUTFChars(message, nullptr) : nullptr;
+    pthread_mutex_lock(&g_ContextMutex);
+    g_LicenseValid = valid == JNI_TRUE;
+    g_LicenseMessage = chars ? chars : "";
+    if (g_LicenseValid) {
+        g_LicenseExpiryMs = expiry;
+        g_LicenseDeadline = GetMonotonicTimeSeconds() + (double)remaining / 1000.0;
+        memset(g_LicenseInput, 0, sizeof(g_LicenseInput));
+    } else {
+        DisableLicensedFeatures();
+        g_LicenseExpiryMs = 0;
+        g_LicenseDeadline = 0;
+    }
+    pthread_mutex_unlock(&g_ContextMutex);
+    if (chars) env->ReleaseStringUTFChars(message, chars);
+}
 
 JNIEXPORT void JNICALL
 Java_com_aide_imgui_ImGuiGLSurfaceView_nativeInit(

@@ -258,6 +258,18 @@ int main() {
         self.assertNotIn('HookRunCoins', self.native)
         self.assertNotIn('HookRunKeys', self.native)
 
+    def test_license_wiring(self):
+        client = (ROOT / 'app/src/main/java/com/aide/imgui/LicenseClient.java').read_text(encoding='utf-8')
+        manifest = (ROOT / 'app/src/main/AndroidManifest.xml').read_text(encoding='utf-8')
+        for field in ('"key"', '"tool_slug"', '"tool_version"', '"hardware_id"', '"nonce"'):
+            self.assertIn(field, client)
+        self.assertIn('verifier.verify(signature)', client)
+        self.assertIn('new SecureRandom().nextBytes(random)', client)
+        self.assertIn('setInstanceFollowRedirects(false)', client)
+        self.assertIn('android.permission.INTERNET', manifest)
+        self.assertIn('DisableLicensedFeatures();', self.native)
+        self.assertLess(self.native.index('if (!g_LicenseValid) {', self.native.index('void RenderUI()')), self.native.index('CollapsingHeader("Player"'))
+
     def test_progress_and_time_enums(self):
         text = '\n'.join(self.lines)
         self.assertRegex(text, r'public enum ChangeMode // TypeDefIndex: 5369[\s\S]{0,220}public const ChangeMode Change = 0;')
