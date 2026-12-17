@@ -43,14 +43,14 @@ jobs:
 
       - name: Download tools (apktool + uber-apk-signer)
         run: |
-          curl -fsSL --retry5 -o /tmp/apktool.jar \
+          curl -fsSL --retry 5 -o /tmp/apktool.jar \
             https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar
-          curl -fsSL --retry5 -o /tmp/uber-apk-signer.jar \
+          curl -fsSL --retry 5 -o /tmp/uber-apk-signer.jar \
             https://github.com/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar
 
       - name: Download original APK (pixeldrain)
         run: |
-          curl -fL --retry5 --retry-delay5 --max-time1200 -A "Mozilla/5.0" \
+          curl -fL --retry 5 --retry-delay 5 --max-time 1200 -A "Mozilla/5.0" \
             -o /tmp/game.bin "https://pixeldrain.com/api/file/JTjNY1Xm"
           ls -la /tmp/game.bin
           mkdir -p obb
