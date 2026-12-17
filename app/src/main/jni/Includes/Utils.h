@@ -2,6 +2,7 @@
 #define UTILS
 
 #include <jni.h>
+#include <link.h>
 #include <unistd.h>
 #include <cstdint>
 #include <cstdio>
@@ -13,6 +14,33 @@
 #include "KittyMemory/KittyMemory.h"
 
 typedef uintptr_t DWORD;
+
+// True bila addr berada di dalam segmen PT_LOAD+PF_X salah satu peta ELF
+// yang ter-load. Alasan: dump.cs bisa berasal dari build il2cpp BERBEDA —
+// RVA yang melewati .text jatuh ke segmen data; menulis trampoline di sana
+// merusak struktur runtime il2cpp (crash saat splash), dan memanggilnya
+// mengeksekusi byte data (SIGSEGV). Guard ini menolak target liar di titik
+// terpusat hook() dan Addr() supaya fitur mati rapi, game tetap jalan.
+inline bool ExecutableTarget(const void *addr) {
+    if (addr == nullptr) return false;
+    struct Ctx { const void *a; bool ok; } c{addr, false};
+    dl_iterate_phdr(
+        [](struct dl_phdr_info *info, size_t, void *data) -> int {
+            auto *c = static_cast<Ctx *>(data);
+            for (int i = 0; i < info->dlpi_phnum; i++) {
+                const ElfW(Phdr) &ph = info->dlpi_phdr[i];
+                if (ph.p_type != PT_LOAD || !(ph.p_flags & PF_X)) continue;
+                auto lo = (uintptr_t) info->dlpi_addr + ph.p_vaddr;
+                if ((uintptr_t) c->a >= lo && (uintptr_t) c->a < lo + ph.p_memsz) {
+                    c->ok = true;
+                    return 1;
+                }
+            }
+            return 0;
+        },
+        &c);
+    return c.ok;
+}
 
 inline bool libLoaded = false;
 

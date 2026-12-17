@@ -68,6 +68,10 @@ template <class Fn>
 inline Fn Addr(uintptr_t rva) {
     uintptr_t base = Base();
     if (base == 0 || rva == 0) return nullptr;
+    // Guard: rva di luar .text build ini (dump beda sumber) -> nullptr,
+    // SafeCall menolak dan fitur dilewati tanpa crash.
+    if (!ExecutableTarget(reinterpret_cast<const void *>(base + rva)))
+        return nullptr;
     return reinterpret_cast<Fn>(base + rva);
 }
 

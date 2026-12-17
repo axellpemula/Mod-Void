@@ -19,6 +19,14 @@ inline const char *targetLibName = "libil2cpp.so";
 // Uses the custom engine (per-hook W^X pages, 4-byte relative entry branch).
 // Returns a CHookResult value; existing call sites can ignore it.
 inline int hook(void *offset, void *ptr, void **orig) {
+    // Guard: offset dari dump build berbeda tidak boleh dipatch (lihat
+    // ExecutableTarget di Utils.h) — dicegah di sini agar semua panggilan
+    // hook() (apply.cpp, Il2CppBridge) otomatis aman.
+    if (!ExecutableTarget(offset)) {
+        LOGE("hook ditolak: %p di luar segmen executable (dump.cs beda build?)",
+             offset);
+        return CHOOK_ERR_INVALID;
+    }
 #if defined(__aarch64__)
     return CHookFunction(offset, ptr, orig);
 #else
