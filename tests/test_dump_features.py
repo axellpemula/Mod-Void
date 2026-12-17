@@ -189,7 +189,7 @@ int main() {
 #include <cassert>
 #include <cstdint>
 template <typename T> struct ValueHook { std::atomic<bool> enabled{false}; std::atomic<T> value{}; void* original = nullptr; };
-ValueHook<int> g_WalletCoins, g_WalletKeys;
+ValueHook<int> g_WalletReadHook;
 template <typename T> void* GetHookOriginal(ValueHook<T>& h) { return h.original; }
 using SetWalletCurrency = void (*)(void*, int, int, int64_t, const void*);
 SetWalletCurrency g_SetWalletCurrency = nullptr;
@@ -201,7 +201,7 @@ void setter(void*, int type, int value, int64_t expiry, const void*) { assert(ex
 """ + match.group(0) + r"""
 int main() {
     void* p = reinterpret_cast<void*>(1);
-    g_WalletCoins.original = reinterpret_cast<void*>(original); g_SetWalletCurrency = setter;
+    g_WalletReadHook.original = reinterpret_cast<void*>(original); g_SetWalletCurrency = setter;
     g_QueuedCoins = 100; g_QueuedKeys = 30;
     assert(HookWalletCurrency(p,1,nullptr) == 100 && calls == 1 && g_QueuedKeys == 30);
     assert(HookWalletCurrency(p,2,nullptr) == 30 && calls == 2);
@@ -249,6 +249,14 @@ int main() {
     def test_fov_unsafe_hook_disabled(self):
         self.assertNotIn('InstallValueHook(g_Fov', self.native)
         self.assertNotIn('FloatHookControl("FOV"', self.native)
+
+    def test_economy_only_requested_controls(self):
+        for label in ('Run Coins', 'Run Keys', 'Wallet Coins (Read)', 'Wallet Keys (Read)'):
+            self.assertNotIn('"' + label + '"', self.native)
+        for label in ('Free Coin/Key Purchase', 'Set Coins', 'Set Keys'):
+            self.assertIn('"' + label + '"', self.native)
+        self.assertNotIn('HookRunCoins', self.native)
+        self.assertNotIn('HookRunKeys', self.native)
 
     def test_progress_and_time_enums(self):
         text = '\n'.join(self.lines)

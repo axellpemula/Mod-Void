@@ -16,9 +16,9 @@
 | Air jump height | CharacterMotorAbilities | public float get_AirJumpHeight() | 0x1F48928 | hook / bypass | 11519 |
 | Dive speed | CharacterMotorAbilities | public float get_DiveSpeed() | 0x1F48E60 | hook / bypass | 11540 |
 | Roll duration | CharacterMotorAbilities | public float get_RollDuration() | 0x1F4CF1C | hook / bypass | 11543 |
-| Available run coins | RunSessionData | public int get_AvailableCoinsForUse() | 0x1FBD3B8 | hook / bypass | 58937 |
-| Available run keys | RunSessionData | public int get_AvailableKeysForUse() | 0x1FBD3AC | hook / bypass | 58934 |
-| Wallet Coins / Keys (Read) | WalletModel | public int GetCurrency(CurrencyType type) | 0x3DF9CAC | hook / bypass; enum 1/2 | 698124 |
+| Available run coins (dihapus) | RunSessionData | public int get_AvailableCoinsForUse() | 0x1FBD3B8 | tidak di-hook | 58937 |
+| Available run keys (dihapus) | RunSessionData | public int get_AvailableKeysForUse() | 0x1FBD3AC | tidak di-hook | 58934 |
+| Wallet write queue | WalletModel | public int GetCurrency(CurrencyType type) | 0x3DF9CAC | hook untuk antrean setter; meneruskan nilai asli | 698124 |
 | Score Multiplier | CoreRunMultiplier | public int get_TotalValue() | 0x1FBC188 | hook / bypass | 58729 |
 | Power Duration | PowerConfig | public float GetDuration(int level) | 0x1F346BC | hook / bypass | 6666 |
 | Magnet / Jetpack / Sneakers / Board / Score Boost / 2x Score Time | PowerConfig subclasses | public float GetDuration(int level) | 0x1F346BC | hook / bypass, identifikasi kelas melalui API IL2CPP | 6666 |
@@ -86,3 +86,7 @@ Belum ada implementasi menyeluruh untuk refresh real-time state yang disalin, sa
 `CharacterMotor.UpdateMovement()` (0x1F4A008) sementara mengganti backing field speed multiplier `0x78` dan gravity `0x7C` pada `_abilities` `0xB0` ketika toggle aktif, lalu mengembalikan nilai sebelumnya jika game tidak mengubahnya. `Power.UpdatePower()` (0x1F3526C) melakukan hal serupa untuk durasi `0x3C` saat status aktif, dengan prioritas pilihan durasi spesifik. Ini eksperimental dan tidak membuktikan bahwa semua jalur membaca field tersebut atau semua efek berlaku real-time. OFF tidak membatalkan power yang sudah expired, progres, atau durasi yang telah disalin sejak aktivasi; lifecycle, scene dan data balapan/NPC belum diuji.
 
 Tombol Set Coins/Set Keys mengantre nilai bukan negatif; getter `WalletModel.GetCurrency` berikutnya untuk tipe terkait menggunakan instance yang sedang dipanggil untuk `WalletModel.SetCurrency` RVA 0x3DFA2D4, tanpa menyimpan pointer antar-scene. Tidak ada jaminan getter dipanggil pada main thread atau bahwa penulisan tersimpan/cloud; status antrean habis bukan konfirmasi saldo tersimpan. Nilai 0 atau lebih menggantikan saldo sebelumnya dan bisa permanen, fitur read override dapat menyamarkan hasil. Cancel hanya membatalkan antrean yang belum diambil; tidak membalik penulisan yang sudah dimulai. Uji dengan akun cadangan. Tes lokal hanya mock dan verifikasi signature; belum ada tes game. Pengguna menyetujui implementasi eksperimental walau berisiko. FOV, unlock feature, kosmetik massal, dan penyelesaian semua misi belum dilaksanakan; IAP tidak diubah.
+
+### Perapihan Economy
+
+Kontrol Run Coins, Run Keys, Wallet Coins (Read), dan Wallet Keys (Read) beserta override nilainya dihapus. Hook getter wallet tetap dibutuhkan hanya untuk memproses antrean Set Coins/Keys dan selalu meneruskan hasil getter asli. Fitur Set dan Free Coin/Key Purchase tetap tersedia.

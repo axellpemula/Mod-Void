@@ -82,8 +82,8 @@ using ClassGetText = const char* (*)(void*);
 ObjectGetClass g_ObjectGetClass = nullptr;
 ClassGetText g_ClassGetName = nullptr;
 ClassGetText g_ClassGetNamespace = nullptr;
-ValueHook<int> g_RunCoins(9999), g_RunKeys(99), g_ScoreMultiplier(50);
-ValueHook<int> g_WalletCoins(9999), g_WalletKeys(99);
+ValueHook<int> g_ScoreMultiplier(50);
+ValueHook<int> g_WalletReadHook(0);
 using SetWalletCurrency = void (*)(void*, int, int, int64_t, const void*);
 SetWalletCurrency g_SetWalletCurrency = nullptr;
 std::atomic<int> g_QueuedCoins{-1}, g_QueuedKeys{-1};
@@ -134,8 +134,6 @@ VALUE_CALLBACK(HookLaneDuration, float, g_LaneDuration)
 VALUE_CALLBACK(HookAirJumpHeight, float, g_AirJumpHeight)
 VALUE_CALLBACK(HookDiveSpeed, float, g_DiveSpeed)
 VALUE_CALLBACK(HookRollDuration, float, g_RollDuration)
-VALUE_CALLBACK(HookRunCoins, int, g_RunCoins)
-VALUE_CALLBACK(HookRunKeys, int, g_RunKeys)
 VALUE_CALLBACK(HookScoreMultiplier, int, g_ScoreMultiplier)
 VALUE_CALLBACK(HookDistance, float, g_Distance)
 VALUE_CALLBACK(HookJetpackSpeed, float, g_JetpackSpeed)
@@ -220,10 +218,10 @@ void HookActivePowerUpdate(void* instance, const void* method) {
     if (after == desired) memcpy(p + 0x3C, &saved, sizeof(saved));
 }
 
-// WalletModel.GetCurrency(CurrencyType): only intercept Coins and Keys reads.
+// WalletModel.GetCurrency(CurrencyType): process queued writes, then return the real balance.
 int HookWalletCurrency(void* instance, int type, const void* method) {
     using Original = int (*)(void*, int, const void*);
-    void* original = GetHookOriginal(g_WalletCoins);
+    void* original = GetHookOriginal(g_WalletReadHook);
     if (!original) return 0;
     // Process each request on the thread invoking the live WalletModel getter.
     // Never keep a managed object pointer across calls or scene transitions.
@@ -236,9 +234,6 @@ int HookWalletCurrency(void* instance, int type, const void* method) {
             g_ApplyingWallet = false;
         }
     }
-    ValueHook<int>* state = type == 1 ? &g_WalletCoins : type == 2 ? &g_WalletKeys : nullptr;
-    if (instance && state && state->enabled.load(std::memory_order_relaxed))
-        return state->value.load(std::memory_order_relaxed);
     return reinterpret_cast<Original>(original)(instance, type, method);
 }
 
@@ -513,12 +508,8 @@ void RenderUI() {
     }
     ImGui::Separator();
     if (ImGui::CollapsingHeader("Economy", ImGuiTreeNodeFlags_DefaultOpen)) {
-        IntHookControl("Run Coins", "##runcoins", g_RunCoins);
-        IntHookControl("Run Keys", "##runkeys", g_RunKeys);
-        IntHookControl("Wallet Coins (Read)", "##walletcoins", g_WalletCoins);
-        IntHookControl("Wallet Keys (Read)", "##walletkeys", g_WalletKeys);
         BoolHookControl("Free Coin/Key Purchase", g_FreeCurrencyPurchase);
-        ImGui::BeginDisabled(!g_SetWalletCurrency || !g_WalletCoins.available);
+        ImGui::BeginDisabled(!g_SetWalletCurrency || !g_WalletReadHook.available);
         ImGui::InputInt("Coins to Set", &g_NewCoins);
         g_NewCoins = std::max(0, g_NewCoins);
         if (ImGui::Button("Set Coins")) g_QueuedCoins.store(g_NewCoins, std::memory_order_release);
@@ -883,12 +874,9 @@ void* hack_thread(void*) {
         InstallValueHook(g_AirJumpHeight, 0x1F48928, reinterpret_cast<void*>(HookAirJumpHeight));
         InstallValueHook(g_DiveSpeed, 0x1F48E60, reinterpret_cast<void*>(HookDiveSpeed));
         InstallValueHook(g_RollDuration, 0x1F4CF1C, reinterpret_cast<void*>(HookRollDuration));
-        InstallValueHook(g_RunCoins, 0x1FBD3B8, reinterpret_cast<void*>(HookRunCoins));
-        InstallValueHook(g_RunKeys, 0x1FBD3AC, reinterpret_cast<void*>(HookRunKeys));
         const uintptr_t setWallet = getAbsoluteAddress("libil2cpp.so", 0x3DFA2D4);
         if (IsExecutableTarget(setWallet, 4)) g_SetWalletCurrency = reinterpret_cast<SetWalletCurrency>(setWallet);
-        InstallValueHook(g_WalletCoins, 0x3DF9CAC, reinterpret_cast<void*>(HookWalletCurrency));
-        g_WalletKeys.available = g_WalletCoins.available;
+        InstallValueHook(g_WalletReadHook, 0x3DF9CAC, reinterpret_cast<void*>(HookWalletCurrency));
         InstallValueHook(g_ScoreMultiplier, 0x1FBC188, reinterpret_cast<void*>(HookScoreMultiplier));
         // Resolve metadata APIs only if exported by the loaded target. The
         // general power control remains available when these are absent.
