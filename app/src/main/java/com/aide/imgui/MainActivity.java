@@ -157,14 +157,11 @@ public class MainActivity extends Activity {
                 int right = 0;
                 int bottom = 0;
                 if (Build.VERSION.SDK_INT >= 30) {
-                    left = insets.getInsets(
-                            WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()).left;
-                    top = insets.getInsets(
-                            WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()).top;
-                    right = insets.getInsets(
-                            WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()).right;
-                    bottom = insets.getInsets(
-                            WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()).bottom;
+                    android.graphics.Insets bars = InsetsCompat.getInsets(insets, "systemBars", "displayCutout");
+                    left = bars.left;
+                    top = bars.top;
+                    right = bars.right;
+                    bottom = bars.bottom;
                 } else {
                     left = insets.getSystemWindowInsetLeft();
                     top = insets.getSystemWindowInsetTop();

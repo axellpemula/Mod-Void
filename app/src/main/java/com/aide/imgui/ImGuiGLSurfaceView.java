@@ -579,8 +579,8 @@ public class ImGuiGLSurfaceView extends GLSurfaceView {
             // On API 30+, keep the window full-screen and lift the bar via IME
             // window insets so it sits flush above the keyboard. On older APIs,
             // ADJUST_RESIZE shrinks the translucent dialog above the IME.
-            int adjustMode = (Build.VERSION.SDK_INT >= 30)
-                    ? WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+            boolean edgeToEdge = Build.VERSION.SDK_INT >= 30 && InsetsCompat.setDecorFitsSystemWindows(window, false);
+            int adjustMode = edgeToEdge ? WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
                     : WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
             window.setSoftInputMode(adjustMode
                     | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
@@ -593,7 +593,6 @@ public class ImGuiGLSurfaceView extends GLSurfaceView {
                 window.setAttributes(attrs);
             }
             if (Build.VERSION.SDK_INT >= 30) {
-                window.setDecorFitsSystemWindows(false);
                 window.getDecorView().setSystemUiVisibility(
                         View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                                 | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
@@ -611,14 +610,13 @@ public class ImGuiGLSurfaceView extends GLSurfaceView {
                 int safeLeft = 0;
                 int safeRight = 0;
                 if (Build.VERSION.SDK_INT >= 30) {
-                    ime = insets.getInsets(WindowInsets.Type.ime()).bottom;
+                    ime = InsetsCompat.getInsets(insets, "ime").bottom;
                     if (ime <= 0) {
-                        ime = insets.getInsets(WindowInsets.Type.navigationBars()).bottom;
+                        ime = InsetsCompat.getInsets(insets, "navigationBars").bottom;
                     }
-                    safeLeft = insets.getInsets(
-                            WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()).left;
-                    safeRight = insets.getInsets(
-                            WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()).right;
+                    android.graphics.Insets bars = InsetsCompat.getInsets(insets, "systemBars", "displayCutout");
+                    safeLeft = bars.left;
+                    safeRight = bars.right;
                 }
                 ViewGroup.LayoutParams lp = barContainer.getLayoutParams();
                 if (lp instanceof FrameLayout.LayoutParams) {
@@ -1058,4 +1056,33 @@ public class ImGuiGLSurfaceView extends GLSurfaceView {
     private static native void nativeCommitInputText();
 
     private static native void nativeCancelInputText();
+}
+
+// API 30 insets are resolved at runtime so the existing API 29 build can
+// retain edge-to-edge behavior on newer devices without linking API 30 symbols.
+final class InsetsCompat {
+    private InsetsCompat() {}
+
+    static android.graphics.Insets getInsets(WindowInsets insets, String... types) {
+        try {
+            Class<?> type = Class.forName("android.view.WindowInsets$Type");
+            int mask = 0;
+            for (String name : types) mask |= (Integer) type.getMethod(name).invoke(null);
+            return (android.graphics.Insets) WindowInsets.class.getMethod("getInsets", int.class)
+                    .invoke(insets, mask);
+        } catch (ReflectiveOperationException | LinkageError e) {
+            return android.graphics.Insets.of(insets.getSystemWindowInsetLeft(),
+                    insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetRight(),
+                    insets.getSystemWindowInsetBottom());
+        }
+    }
+
+    static boolean setDecorFitsSystemWindows(Window window, boolean fits) {
+        try {
+            Window.class.getMethod("setDecorFitsSystemWindows", boolean.class).invoke(window, fits);
+            return true;
+        } catch (ReflectiveOperationException | LinkageError e) {
+            return false;
+        }
+    }
 }
