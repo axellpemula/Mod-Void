@@ -16,6 +16,9 @@ class DumpTargetsTest(unittest.TestCase):
 
     def test_targets(self):
         targets = [
+            ('WalletModel', 'public void SetCurrency(CurrencyType type, int value, long expirationValue = 0)', '3DFA2D4'),
+            ('Power', 'public void UpdatePower()', '1F3526C'),
+            ('CharacterMotor', 'public void UpdateMovement()', '1F4A008'),
             ('ShopManager', 'private PurchaseEventData PurchaseWithCurrency(ProductData product, Currency cost)', '250B69C'),
             ('Currency', 'public Currency Clone()', '3D9A550'),
             ('PowerConfig', 'public float GetDuration(int level)', '1F346BC'),
@@ -110,6 +113,105 @@ int main() {
         with tempfile.TemporaryDirectory() as tmp:
             source = pathlib.Path(tmp) / 'purchase.cpp'
             executable = pathlib.Path(tmp) / 'purchase-test'
+            source.write_text(harness, encoding='utf-8')
+            subprocess.run(['g++', '-std=c++17', str(source), '-o', str(executable)], check=True)
+            subprocess.run([str(executable)], check=True)
+
+    def test_active_power_update_mock(self):
+        match = re.search(r'void HookActivePowerUpdate\([^\n]*\) \{[\s\S]*?\n\}', self.native)
+        self.assertIsNotNone(match)
+        harness = r"""
+#include <atomic>
+#include <cassert>
+#include <cstring>
+template <typename T> struct ValueHook { std::atomic<bool> enabled{false}; std::atomic<T> value{}; void* original = nullptr; };
+ValueHook<bool> g_ActivePowerUpdate;
+ValueHook<float> g_PowerDuration, specific;
+template <typename T> void* GetHookOriginal(ValueHook<T>& h) { return h.original; }
+ValueHook<float>* FindPowerDurationOverride(void*) { return &specific; }
+float seen = 0; bool replace = false;
+void original(void* p, const void*) { if (!p) return; memcpy(&seen, (char*)p + 0x3c, 4); if (replace) { float n = 33; memcpy((char*)p+0x3c,&n,4); } }
+""" + match.group(0) + r"""
+int main() {
+    char p[0x90]{}; float old = 10; int active = 1; memcpy(p+0x3c,&old,4); memcpy(p+0x80,&active,4);
+    g_ActivePowerUpdate.original = reinterpret_cast<void*>(original);
+    g_PowerDuration.value = 50; g_PowerDuration.enabled = true;
+    HookActivePowerUpdate(p, nullptr); float after; memcpy(&after,p+0x3c,4); assert(seen == 50 && after == 10);
+    specific.enabled = true; specific.value = 70;
+    HookActivePowerUpdate(p, nullptr); memcpy(&after,p+0x3c,4); assert(seen == 70 && after == 10);
+    replace = true; HookActivePowerUpdate(p, nullptr); memcpy(&after,p+0x3c,4); assert(after == 33);
+    replace = false; specific.enabled = false; g_PowerDuration.enabled = false;
+    HookActivePowerUpdate(p, nullptr); assert(seen == 33);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            source = pathlib.Path(tmp) / 'power.cpp'
+            executable = pathlib.Path(tmp) / 'power-test'
+            source.write_text(harness, encoding='utf-8')
+            subprocess.run(['g++', '-std=c++17', str(source), '-o', str(executable)], check=True)
+            subprocess.run([str(executable)], check=True)
+
+    def test_movement_update_mock(self):
+        match = re.search(r'void HookMovementUpdate\([^\n]*\) \{[\s\S]*?\n\}', self.native)
+        self.assertIsNotNone(match)
+        harness = r"""
+#include <atomic>
+#include <cassert>
+#include <cstring>
+template <typename T> struct ValueHook { std::atomic<bool> enabled{false}; std::atomic<T> value{}; void* original = nullptr; };
+ValueHook<bool> g_MovementUpdate;
+ValueHook<float> g_Speed, g_Gravity;
+template <typename T> void* GetHookOriginal(ValueHook<T>& h) { return h.original; }
+float speedSeen=0, gravitySeen=0;
+void original(void* instance, const void*) { void* a; memcpy(&a,(char*)instance+0xb0,sizeof(a)); memcpy(&speedSeen,(char*)a+0x78,4); memcpy(&gravitySeen,(char*)a+0x7c,4); }
+""" + match.group(0) + r"""
+int main() {
+    char motor[0xc0]{}, abilities[0x90]{}; void* a = abilities; memcpy(motor+0xb0,&a,sizeof(a));
+    float s=1, g=-10; memcpy(abilities+0x78,&s,4); memcpy(abilities+0x7c,&g,4);
+    g_MovementUpdate.original = reinterpret_cast<void*>(original); g_Speed.enabled=true; g_Speed.value=3; g_Gravity.enabled=true; g_Gravity.value=-20;
+    HookMovementUpdate(motor,nullptr); assert(speedSeen==3 && gravitySeen==-20);
+    memcpy(&s,abilities+0x78,4); memcpy(&g,abilities+0x7c,4); assert(s==1 && g==-10);
+    g_Speed.enabled=false; g_Gravity.enabled=false; HookMovementUpdate(motor,nullptr); assert(speedSeen==1 && gravitySeen==-10);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            source = pathlib.Path(tmp) / 'movement.cpp'
+            executable = pathlib.Path(tmp) / 'movement-test'
+            source.write_text(harness, encoding='utf-8')
+            subprocess.run(['g++', '-std=c++17', str(source), '-o', str(executable)], check=True)
+            subprocess.run([str(executable)], check=True)
+
+    def test_wallet_queue_mock(self):
+        match = re.search(r'int HookWalletCurrency\([^\n]*\) \{[\s\S]*?\n\}', self.native)
+        self.assertIsNotNone(match)
+        harness = r"""
+#include <atomic>
+#include <cassert>
+#include <cstdint>
+template <typename T> struct ValueHook { std::atomic<bool> enabled{false}; std::atomic<T> value{}; void* original = nullptr; };
+ValueHook<int> g_WalletCoins, g_WalletKeys;
+template <typename T> void* GetHookOriginal(ValueHook<T>& h) { return h.original; }
+using SetWalletCurrency = void (*)(void*, int, int, int64_t, const void*);
+SetWalletCurrency g_SetWalletCurrency = nullptr;
+std::atomic<int> g_QueuedCoins{-1}, g_QueuedKeys{-1};
+thread_local bool g_ApplyingWallet = false;
+int coins=10, keys=5, calls=0;
+int original(void*, int type, const void*) { return type == 1 ? coins : keys; }
+void setter(void*, int type, int value, int64_t expiry, const void*) { assert(expiry == 0); ++calls; (type == 1 ? coins : keys) = value; }
+""" + match.group(0) + r"""
+int main() {
+    void* p = reinterpret_cast<void*>(1);
+    g_WalletCoins.original = reinterpret_cast<void*>(original); g_SetWalletCurrency = setter;
+    g_QueuedCoins = 100; g_QueuedKeys = 30;
+    assert(HookWalletCurrency(p,1,nullptr) == 100 && calls == 1 && g_QueuedKeys == 30);
+    assert(HookWalletCurrency(p,2,nullptr) == 30 && calls == 2);
+    assert(HookWalletCurrency(p,1,nullptr) == 100 && calls == 2);
+    g_QueuedCoins = 7; HookWalletCurrency(nullptr,1,nullptr); assert(g_QueuedCoins == 7);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            source = pathlib.Path(tmp) / 'wallet.cpp'
+            executable = pathlib.Path(tmp) / 'wallet-test'
             source.write_text(harness, encoding='utf-8')
             subprocess.run(['g++', '-std=c++17', str(source), '-o', str(executable)], check=True)
             subprocess.run([str(executable)], check=True)

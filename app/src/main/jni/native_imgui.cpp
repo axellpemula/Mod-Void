@@ -84,6 +84,12 @@ ClassGetText g_ClassGetName = nullptr;
 ClassGetText g_ClassGetNamespace = nullptr;
 ValueHook<int> g_RunCoins(9999), g_RunKeys(99), g_ScoreMultiplier(50);
 ValueHook<int> g_WalletCoins(9999), g_WalletKeys(99);
+using SetWalletCurrency = void (*)(void*, int, int, int64_t, const void*);
+SetWalletCurrency g_SetWalletCurrency = nullptr;
+std::atomic<int> g_QueuedCoins{-1}, g_QueuedKeys{-1};
+thread_local bool g_ApplyingWallet = false;
+int g_NewCoins = 9999, g_NewKeys = 99;
+ValueHook<bool> g_ActivePowerUpdate(false), g_MovementUpdate(false);
 ValueHook<bool> g_FreeCurrencyPurchase(true);
 using CloneCurrency = void* (*)(void*, const void*);
 CloneCurrency g_CloneCurrency = nullptr;
@@ -165,11 +171,71 @@ float HookPowerDuration(void* instance, int level, const void* method) {
     return reinterpret_cast<Original>(original)(instance, level, method);
 }
 
+// Temporarily override cached movement fields during the game's movement step.
+void HookMovementUpdate(void* instance, const void* method) {
+    using Original = void (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_MovementUpdate));
+    if (!original) return;
+    if (!instance) { original(instance, method); return; }
+    void* abilities = nullptr;
+    memcpy(&abilities, static_cast<unsigned char*>(instance) + 0xB0, sizeof(abilities));
+    if (!abilities) { original(instance, method); return; }
+    auto* p = static_cast<unsigned char*>(abilities);
+    const bool speed = g_Speed.enabled.load(std::memory_order_relaxed);
+    const bool gravity = g_Gravity.enabled.load(std::memory_order_relaxed);
+    const float requestedSpeed = g_Speed.value.load(std::memory_order_relaxed);
+    const float requestedGravity = g_Gravity.value.load(std::memory_order_relaxed);
+    float savedSpeed = 0, savedGravity = 0, after = 0;
+    if (speed) { memcpy(&savedSpeed, p + 0x78, 4); memcpy(p + 0x78, &requestedSpeed, 4); }
+    if (gravity) { memcpy(&savedGravity, p + 0x7C, 4); memcpy(p + 0x7C, &requestedGravity, 4); }
+    original(instance, method);
+    if (speed) { memcpy(&after, p + 0x78, 4); if (after == requestedSpeed) memcpy(p + 0x78, &savedSpeed, 4); }
+    if (gravity) { memcpy(&after, p + 0x7C, 4); if (after == requestedGravity) memcpy(p + 0x7C, &savedGravity, 4); }
+}
+
+// Temporarily expose the requested duration to the normal active-power update.
+// The saved duration is restored after the call unless the game changed it.
+void HookActivePowerUpdate(void* instance, const void* method) {
+    using Original = void (*)(void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_ActivePowerUpdate));
+    if (!original) return;
+    if (!instance) { original(instance, method); return; }
+    auto* p = static_cast<unsigned char*>(instance);
+    int status = 0;
+    void* config = nullptr;
+    memcpy(&status, p + 0x80, sizeof(status));
+    if (status != 1) { original(instance, method); return; }
+    memcpy(&config, p + 0x78, sizeof(config));
+    ValueHook<float>* specific = FindPowerDurationOverride(config);
+    ValueHook<float>* selected = nullptr;
+    if (specific && specific->enabled.load(std::memory_order_relaxed)) selected = specific;
+    else if (g_PowerDuration.enabled.load(std::memory_order_relaxed)) selected = &g_PowerDuration;
+    if (!selected) { original(instance, method); return; }
+    float saved = 0, after = 0;
+    const float desired = selected->value.load(std::memory_order_relaxed);
+    memcpy(&saved, p + 0x3C, sizeof(saved));
+    memcpy(p + 0x3C, &desired, sizeof(desired));
+    original(instance, method);
+    memcpy(&after, p + 0x3C, sizeof(after));
+    if (after == desired) memcpy(p + 0x3C, &saved, sizeof(saved));
+}
+
 // WalletModel.GetCurrency(CurrencyType): only intercept Coins and Keys reads.
 int HookWalletCurrency(void* instance, int type, const void* method) {
     using Original = int (*)(void*, int, const void*);
     void* original = GetHookOriginal(g_WalletCoins);
     if (!original) return 0;
+    // Process each request on the thread invoking the live WalletModel getter.
+    // Never keep a managed object pointer across calls or scene transitions.
+    if (instance && g_SetWalletCurrency && !g_ApplyingWallet && (type == 1 || type == 2)) {
+        auto& pending = type == 1 ? g_QueuedCoins : g_QueuedKeys;
+        int value = pending.exchange(-1, std::memory_order_acq_rel);
+        if (value >= 0) {
+            g_ApplyingWallet = true;
+            g_SetWalletCurrency(instance, type, value, 0, nullptr);
+            g_ApplyingWallet = false;
+        }
+    }
     ValueHook<int>* state = type == 1 ? &g_WalletCoins : type == 2 ? &g_WalletKeys : nullptr;
     if (instance && state && state->enabled.load(std::memory_order_relaxed))
         return state->value.load(std::memory_order_relaxed);
@@ -452,6 +518,21 @@ void RenderUI() {
         IntHookControl("Wallet Coins (Read)", "##walletcoins", g_WalletCoins);
         IntHookControl("Wallet Keys (Read)", "##walletkeys", g_WalletKeys);
         BoolHookControl("Free Coin/Key Purchase", g_FreeCurrencyPurchase);
+        ImGui::BeginDisabled(!g_SetWalletCurrency || !g_WalletCoins.available);
+        ImGui::InputInt("Coins to Set", &g_NewCoins);
+        g_NewCoins = std::max(0, g_NewCoins);
+        if (ImGui::Button("Set Coins")) g_QueuedCoins.store(g_NewCoins, std::memory_order_release);
+        ImGui::InputInt("Keys to Set", &g_NewKeys);
+        g_NewKeys = std::max(0, g_NewKeys);
+        if (ImGui::Button("Set Keys")) g_QueuedKeys.store(g_NewKeys, std::memory_order_release);
+        if (g_QueuedCoins.load() >= 0 || g_QueuedKeys.load() >= 0) {
+            ImGui::TextUnformatted("Waiting for wallet read");
+            if (ImGui::Button("Cancel Pending")) {
+                g_QueuedCoins.store(-1, std::memory_order_release);
+                g_QueuedKeys.store(-1, std::memory_order_release);
+            }
+        }
+        ImGui::EndDisabled();
     }
     ImGui::Separator();
     if (ImGui::CollapsingHeader("Power-ups", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -794,6 +875,7 @@ void* hack_thread(void*) {
         hexPatches.JumpLimit = MakePatch(0x1F49A80, "E0 E1 84 52 C0 03 5F D6");
         hexPatches.NoLowerCollision = MakePatch(0x1F4BFDC, "20 00 80 52 C0 03 5F D6");
         hexPatches.NoCornerCollision = MakePatch(0x1F4BBE8, "20 00 80 52 C0 03 5F D6");
+        InstallValueHook(g_MovementUpdate, 0x1F4A008, reinterpret_cast<void*>(HookMovementUpdate));
         InstallValueHook(g_Speed, 0x1F4CEFC, reinterpret_cast<void*>(HookSpeed));
         InstallValueHook(g_Gravity, 0x1F4CF0C, reinterpret_cast<void*>(HookGravity));
         InstallValueHook(g_JumpHeight, 0x1F48694, reinterpret_cast<void*>(HookJumpHeight));
@@ -803,6 +885,8 @@ void* hack_thread(void*) {
         InstallValueHook(g_RollDuration, 0x1F4CF1C, reinterpret_cast<void*>(HookRollDuration));
         InstallValueHook(g_RunCoins, 0x1FBD3B8, reinterpret_cast<void*>(HookRunCoins));
         InstallValueHook(g_RunKeys, 0x1FBD3AC, reinterpret_cast<void*>(HookRunKeys));
+        const uintptr_t setWallet = getAbsoluteAddress("libil2cpp.so", 0x3DFA2D4);
+        if (IsExecutableTarget(setWallet, 4)) g_SetWalletCurrency = reinterpret_cast<SetWalletCurrency>(setWallet);
         InstallValueHook(g_WalletCoins, 0x3DF9CAC, reinterpret_cast<void*>(HookWalletCurrency));
         g_WalletKeys.available = g_WalletCoins.available;
         InstallValueHook(g_ScoreMultiplier, 0x1FBC188, reinterpret_cast<void*>(HookScoreMultiplier));
@@ -816,6 +900,7 @@ void* hack_thread(void*) {
             dlclose(il2cpp);
         }
         InstallValueHook(g_PowerDuration, 0x1F346BC, reinterpret_cast<void*>(HookPowerDuration));
+        InstallValueHook(g_ActivePowerUpdate, 0x1F3526C, reinterpret_cast<void*>(HookActivePowerUpdate));
         const bool canIdentifyPower = g_PowerDuration.available && g_ObjectGetClass && g_ClassGetName && g_ClassGetNamespace;
         g_MagnetTime.available = g_JetpackTime.available = g_SneakerTime.available = canIdentifyPower;
         g_BoardTime.available = g_ScoreBoostTime.available = g_DoubleScoreTime.available = canIdentifyPower;
