@@ -85,6 +85,7 @@ ClassGetText g_ClassGetNamespace = nullptr;
 ValueHook<int> g_RunCoins(9999), g_RunKeys(99), g_ScoreMultiplier(50);
 ValueHook<int> g_WalletCoins(9999), g_WalletKeys(99);
 ValueHook<bool> g_CharacterCheck(true), g_BoardCheck(true), g_FeatureCheck(true);
+ValueHook<bool> g_CharacterLockedCheck(false), g_FeatureIdCheck(true);
 ValueHook<bool> g_FreeRevive(true), g_SkipInterstitial(true), g_AutoRevive(true);
 using ReviveWithKeys = void (*)(void*, const void*);
 ReviveWithKeys g_ReviveWithKeys = nullptr;
@@ -180,7 +181,7 @@ bool HookCharacterCheck(void* instance, void* character, void* skin, const void*
     using Original = bool (*)(void*, void*, void*, const void*);
     auto original = reinterpret_cast<Original>(GetHookOriginal(g_CharacterCheck));
     if (!original) return false;
-    if (instance && character && skin && g_CharacterCheck.enabled.load(std::memory_order_relaxed)) return true;
+    if (instance && character && g_CharacterCheck.enabled.load(std::memory_order_relaxed)) return true;
     return original(instance, character, skin, method);
 }
 
@@ -188,7 +189,7 @@ bool HookBoardCheck(void* instance, void* board, void* upgrade, const void* meth
     using Original = bool (*)(void*, void*, void*, const void*);
     auto original = reinterpret_cast<Original>(GetHookOriginal(g_BoardCheck));
     if (!original) return false;
-    if (instance && board && upgrade && g_BoardCheck.enabled.load(std::memory_order_relaxed)) return true;
+    if (instance && board && g_BoardCheck.enabled.load(std::memory_order_relaxed)) return true;
     return original(instance, board, upgrade, method);
 }
 
@@ -198,6 +199,23 @@ bool HookFeatureCheck(void* instance, int kind, const void* method) {
     if (!original) return false;
     if (instance && g_FeatureCheck.enabled.load(std::memory_order_relaxed)) return true;
     return original(instance, kind, method);
+}
+
+// Separate overloads have independent trampolines but share their UI toggles.
+bool HookCharacterLocked(void* instance, void* identifier, const void* method) {
+    using Original = bool (*)(void*, void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_CharacterLockedCheck));
+    if (!original) return false;
+    if (instance && identifier && g_CharacterCheck.enabled.load(std::memory_order_relaxed)) return false;
+    return original(instance, identifier, method);
+}
+
+bool HookFeatureId(void* instance, void* featureId, const void* method) {
+    using Original = bool (*)(void*, void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_FeatureIdCheck));
+    if (!original) return false;
+    if (instance && featureId && g_FeatureCheck.enabled.load(std::memory_order_relaxed)) return true;
+    return original(instance, featureId, method);
 }
 
 // Override only the cost query; the normal revive flow still handles state.
@@ -821,8 +839,12 @@ void* hack_thread(void*) {
         InstallValueHook(g_Distance, 0x1FBD394, reinterpret_cast<void*>(HookDistance));
         InstallValueHook(g_Fov, 0x1F5F940, reinterpret_cast<void*>(HookFov));
         InstallValueHook(g_CharacterCheck, 0x23B6518, reinterpret_cast<void*>(HookCharacterCheck));
+        InstallValueHook(g_CharacterLockedCheck, 0x23B60E8, reinterpret_cast<void*>(HookCharacterLocked));
+        g_CharacterCheck.available = g_CharacterCheck.available || g_CharacterLockedCheck.available;
         InstallValueHook(g_BoardCheck, 0x2396040, reinterpret_cast<void*>(HookBoardCheck));
         InstallValueHook(g_FeatureCheck, 0x235010C, reinterpret_cast<void*>(HookFeatureCheck));
+        InstallValueHook(g_FeatureIdCheck, 0x2350010, reinterpret_cast<void*>(HookFeatureId));
+        g_FeatureCheck.available = g_FeatureCheck.available || g_FeatureIdCheck.available;
         InstallValueHook(g_FreeRevive, 0x22C0840, reinterpret_cast<void*>(HookReviveCost));
         const uintptr_t reviveWithKeys = getAbsoluteAddress("libil2cpp.so", 0x218034C);
         if (IsExecutableTarget(reviveWithKeys, 4)) {

@@ -19,6 +19,8 @@ class DumpTargetsTest(unittest.TestCase):
             ('PowerConfig', 'public float GetDuration(int level)', '1F346BC'),
             ('JetpackPowerEffect', 'private float get_FlightSpeed()', '1F4D418'),
             ('CharactersManager', 'public bool IsAvailable(string characterId, string skinId)', '23B6518'),
+            ('CharactersManager', 'public bool IsLocked(CharacterOutfitIdentifier characterOutfitId)', '23B60E8'),
+            ('FeatureUnlockManager', 'public bool IsFeatureUnlocked(string featureId)', '2350010'),
             ('BoardsManager', 'public bool IsAvailable(string boardId, string upgrade)', '2396040'),
             ('FeatureUnlockManager', 'public bool IsFeatureUnlocked(FeatureKind featureKind)', '235010C'),
             ('AdPlacementsManager', 'public bool ShouldShowInterstitial(string placementId)', '23814E4'),
@@ -73,6 +75,46 @@ int main() {
         with tempfile.TemporaryDirectory() as tmp:
             source = pathlib.Path(tmp) / 'revive.cpp'
             executable = pathlib.Path(tmp) / 'revive-test'
+            source.write_text(harness, encoding='utf-8')
+            subprocess.run(['g++', '-std=c++17', str(source), '-o', str(executable)], check=True)
+            subprocess.run([str(executable)], check=True)
+
+    def test_access_hooks_allow_null_optional_arguments_and_restore(self):
+        names = ('HookCharacterCheck', 'HookBoardCheck', 'HookCharacterLocked', 'HookFeatureId')
+        hooks = []
+        for name in names:
+            match = re.search(r'bool ' + name + r'\([^\n]*\) \{[\s\S]*?\n\}', self.native)
+            self.assertIsNotNone(match)
+            hooks.append(match.group(0))
+        harness = r"""
+#include <atomic>
+#include <cassert>
+template <typename T> struct ValueHook { std::atomic<bool> enabled{false}; void* original = nullptr; };
+ValueHook<bool> g_CharacterCheck, g_BoardCheck, g_CharacterLockedCheck, g_FeatureIdCheck, g_FeatureCheck;
+template <typename T> void* GetHookOriginal(ValueHook<T>& h) { return h.original; }
+bool original4(void*, void*, void*, const void*) { return false; }
+bool original2(void*, void*, const void*) { return true; }
+""" + '\n'.join(hooks) + r"""
+int main() {
+    void* p = reinterpret_cast<void*>(1);
+    g_CharacterCheck.original = reinterpret_cast<void*>(original4);
+    g_BoardCheck.original = reinterpret_cast<void*>(original4);
+    g_CharacterLockedCheck.original = reinterpret_cast<void*>(original2);
+    g_FeatureIdCheck.original = reinterpret_cast<void*>(original2);
+    assert(!HookCharacterCheck(p,p,nullptr,nullptr));
+    g_CharacterCheck.enabled = true;
+    assert(HookCharacterCheck(p,p,nullptr,nullptr));
+    assert(!HookCharacterCheck(p,nullptr,nullptr,nullptr));
+    assert(!HookCharacterLocked(p,p,nullptr));
+    g_CharacterCheck.enabled = false; assert(HookCharacterLocked(p,p,nullptr));
+    g_BoardCheck.enabled = true; assert(HookBoardCheck(p,p,nullptr,nullptr));
+    g_BoardCheck.enabled = false; assert(!HookBoardCheck(p,p,nullptr,nullptr));
+    g_FeatureCheck.enabled = true; assert(HookFeatureId(p,p,nullptr));
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            source = pathlib.Path(tmp) / 'access.cpp'
+            executable = pathlib.Path(tmp) / 'access-test'
             source.write_text(harness, encoding='utf-8')
             subprocess.run(['g++', '-std=c++17', str(source), '-o', str(executable)], check=True)
             subprocess.run([str(executable)], check=True)
