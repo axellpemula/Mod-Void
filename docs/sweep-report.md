@@ -42,4 +42,6 @@ Baris kandidat float harus diverifikasi ulang sebelum implementasi; lima kandida
 
 ## Build dan QA
 
-Workflow disiapkan untuk AGP 3.5.4: Gradle 5.4.1/JDK 8 untuk build, JDK 17 untuk Android SDK manager. CI belum dijalankan atau dibuktikan hijau. Belum ada APK, nomor run, atau ukuran artifact. `git diff --check` dijalankan; build Android, toggle ON/OFF, scene dan tata letak pada perangkat belum diuji. Artifact, bila run berhasil, tersedia di halaman run tab Actions dengan nama `Mod-Void-debug-<run_number>`.
+Workflow menggunakan AGP 3.5.4: Gradle 5.4.1/JDK 8 untuk build dan JDK 17 untuk Android SDK manager. Draft PR #2 menjalankan CI. Run [50095305212](https://github.com/axellpemula/Mod-Void/actions/runs/50095305212) gagal pada `:app:compileDebugJavaWithJavac`, setelah pemasangan SDK/NDK berhasil. `compileSdkVersion 29` yang ada di proyek tidak menyediakan API 30 yang digunakan `MainActivity.java` dan `ImGuiGLSurfaceView.java` (`WindowInsets.Type`, `Window.setDecorFitsSystemWindows`). Batas instruksi hanya mengizinkan edit `ndkVersion` pada `app/build.gradle`; menaikkan compile SDK akan melanggar batas itu. Tidak ada artifact atau ukuran APK untuk run ini.
+
+`git diff --check` dijalankan. Belum ada pengujian perangkat untuk toggle ON/OFF, perpindahan scene, tata letak, atau efek dan keamanan hook. Getter coin/key hanya mengubah nilai yang dibaca, bukan saldo permanen. Jika build kelak berhasil, artifact tersedia di halaman run tab Actions dengan nama `Mod-Void-debug-<run_number>`.
