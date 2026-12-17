@@ -3,12 +3,19 @@ name: ndk-build
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Setup Java (apktool)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
 
       - name: Setup Android NDK
         id: setup-ndk
@@ -32,4 +39,58 @@ jobs:
         with:
           name: libnative_imgui-arm64-v8a
           path: app/src/main/libs/arm64-v8a/libnative_imgui.so
+          if-no-files-found: error
+
+      - name: Download tools (apktool + uber-apk-signer)
+        run: |
+          curl -fsSL --retry5 -o /tmp/apktool.jar \
+            https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar
+          curl -fsSL --retry5 -o /tmp/uber-apk-signer.jar \
+            https://github.com/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar
+
+      - name: Download original APK (pixeldrain)
+        run: |
+          curl -fL --retry5 --retry-delay5 --max-time1200 -A "Mozilla/5.0" \
+            -o /tmp/game.bin "https://pixeldrain.com/api/file/JTjNY1Xm"
+          ls -la /tmp/game.bin
+          mkdir -p obb
+          # Bisa langsung APK atau zip berisi APK (+ mungkin OBB).
+          if unzip -l /tmp/game.bin 2>/dev/null | grep -q "AndroidManifest.xml"; then
+            cp /tmp/game.bin /tmp/game.apk
+          else
+            rm -rf /tmp/x && mkdir -p /tmp/x
+            unzip -o -j /tmp/game.bin "*.apk" "*.obb" -d /tmp/x
+            APK=$(ls /tmp/x/*.apk | head -1)
+            cp "$APK" /tmp/game.apk
+            if ls /tmp/x/*.obb >/dev/null 2>&1; then
+              cp /tmp/x/*.obb obb/
+            fi
+          fi
+          unzip -l /tmp/game.apk | head -5
+
+      - name: Inject mod
+        run: |
+          java -jar /tmp/apktool.jar d -f -o /tmp/game /tmp/game.apk
+          java -jar /tmp/apktool.jar d -f -o /tmp/overlay app/build/bin/app.apk
+          python3 .github/inject.py \
+            --game /tmp/game \
+            --overlay /tmp/overlay \
+            --so app/src/main/libs/arm64-v8a/libnative_imgui.so
+
+      - name: Rebuild + sign
+        run: |
+          java -jar /tmp/apktool.jar b /tmp/game -o /tmp/modded.apk
+          java -jar /tmp/uber-apk-signer.jar -a /tmp/modded.apk -o /tmp/signed
+          SIGNED=$(ls /tmp/signed/*-aligned-debugSigned.apk 2>/dev/null || ls /tmp/signed/*.apk | head -1)
+          cp "$SIGNED" subwaysurf-3.73.0-modded.apk
+          sha256sum subwaysurf-3.73.0-modded.apk
+          ls -la subwaysurf-3.73.0-modded.apk; ls -la obb || true
+
+      - name: Upload modded APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: subwaysurf-3.73.0-modded
+          path: |
+            subwaysurf-3.73.0-modded.apk
+            obb/
           if-no-files-found: error
