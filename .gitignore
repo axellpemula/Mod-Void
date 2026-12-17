@@ -8,3 +8,6 @@ ponytail/
 # Output ndk-build
 app/src/main/obj/
 app/src/main/libs/
+
+# Python
+__pycache__/

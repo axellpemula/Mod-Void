@@ -68,7 +68,18 @@ jobs:
           fi
           unzip -l /tmp/game.apk | head -5
 
-      - name: Inject mod (smali + .so)
+      - name: Diagnostics (isi APK ori)
+        run: |
+          echo "== .so dalam APK ori =="
+          unzip -l /tmp/game.apk | grep -E '\.so$' || true
+          echo "== penanda mod lama per dex =="
+          for d in $(unzip -l /tmp/game.apk | grep -oE 'classes[0-9]*\.dex'); do
+            a=$(unzip -p /tmp/game.apk "$d" | grep -ac 'Lcom/aide/imgui/' || true)
+            b=$(unzip -p /tmp/game.apk "$d" | grep -ac 'ImGuiGLSurfaceView' || true)
+            echo "$d: com.aide.imgui=$a ImGuiGLSurfaceView=$b"
+          done
+
+      - name: Inject mod (buang mod lama + smali + .so)
         run: |
           java -jar /tmp/apktool.jar d -f -o /tmp/game /tmp/game.apk
           python3 .github/inject.py \
@@ -86,10 +97,25 @@ jobs:
           fi
           echo "OVL=$OVL" >> "$GITHUB_ENV"
           ls -la "$OVL"
+          # Dex overlay wajib benar-benar berisi kelas MainActivity.
+          n=$(grep -ac 'Lcom/aide/imgui/MainActivity;' "$OVL" || true)
+          echo "OVL marker MainActivity=$n"
+          test "$n" -ge 1
 
-      - name: Rebuild + suntik dex + sign
+      - name: Rebuild + cek bersih + suntik dex + sign
         run: |
           java -jar /tmp/apktool.jar b /tmp/game -o /tmp/modded.apk
+          # HARUS bersih: tidak ada dex game yang masih memuat kelas mod lama.
+          LEAK=0
+          for d in $(unzip -l /tmp/modded.apk | grep -oE 'classes[0-9]*\.dex'); do
+            n=$(unzip -p /tmp/modded.apk "$d" | grep -ac 'Lcom/aide/imgui/' || true)
+            echo "modded $d marker=$n"
+            if [ "$n" -gt 0 ]; then LEAK=1; fi
+          done
+          if [ "$LEAK" -ne 0 ]; then
+            echo "::error::dex game masih memuat kelas com.aide.imgui setelah rebuild"
+            exit 1
+          fi
           # Suntik dex overlay sebagai classesN.dex berikutnya (multidex
           # native: ART membaca semua classes*.dex, minSdk 21).
           MAX=$(unzip -l /tmp/modded.apk | grep -oE 'classes[0-9]*\.dex' \
@@ -105,6 +131,22 @@ jobs:
           cp "$SIGNED" subwaysurf-3.73.0-modded.apk
           sha256sum subwaysurf-3.73.0-modded.apk
           ls -la subwaysurf-3.73.0-modded.apk; ls -la obb || true
+
+      - name: Verifikasi artefak akhir
+        run: |
+          # Tepat SATU dex berisi kelas overlay (dex yang kita suntik).
+          CNT=0
+          for d in $(unzip -l subwaysurf-3.73.0-modded.apk | grep -oE 'classes[0-9]*\.dex'); do
+            n=$(unzip -p subwaysurf-3.73.0-modded.apk "$d" | grep -ac 'Lcom/aide/imgui/MainActivity;' || true)
+            echo "final $d MainActivity=$n"
+            if [ "$n" -gt 0 ]; then CNT=$((CNT+1)); fi
+          done
+          test "$CNT" -eq 1
+          # .so di APK = .so build CI (ukuran identik).
+          WANT=$(wc -c < app/src/main/libs/arm64-v8a/libnative_imgui.so)
+          GOT=$(unzip -p subwaysurf-3.73.0-modded.apk lib/arm64-v8a/libnative_imgui.so | wc -c)
+          echo "so want=$WANT got=$GOT"
+          test "$WANT" -eq "$GOT"
 
       - name: Upload modded APK
         uses: actions/upload-artifact@v4
