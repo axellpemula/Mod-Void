@@ -12,7 +12,7 @@ jobs:
 
       - name: Setup Android NDK
         id: setup-ndk
-        uses: nttld/setup-ndk@v2
+        uses: nttld/setup-ndk@v1
         with:
           ndk-version: r27c
           add-to-path: false
