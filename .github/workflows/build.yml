@@ -63,6 +63,11 @@ jobs:
             chmod +x gradlew
             ./gradlew --no-daemon assembleDebug
           } 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: Report APK size
+        run: |
+          for apk in app/build/outputs/apk/debug/*.apk; do
+            echo "::notice::APK $(basename "$apk"): $(stat -c %s "$apk") bytes"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: Mod-Void-debug-${{ github.run_number }}

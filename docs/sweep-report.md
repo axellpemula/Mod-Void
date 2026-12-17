@@ -42,6 +42,8 @@ Baris kandidat float harus diverifikasi ulang sebelum implementasi; lima kandida
 
 ## Build dan QA
 
-Workflow menggunakan AGP 3.5.4: Gradle 5.4.1/JDK 8 untuk build dan JDK 17 untuk Android SDK manager. Draft PR #2 menjalankan CI. Run [50095305212](https://github.com/axellpemula/Mod-Void/actions/runs/50095305212) gagal pada `:app:compileDebugJavaWithJavac`, setelah pemasangan SDK/NDK berhasil. `compileSdkVersion 29` yang ada di proyek tidak menyediakan API 30 yang digunakan `MainActivity.java` dan `ImGuiGLSurfaceView.java` (`WindowInsets.Type`, `Window.setDecorFitsSystemWindows`). Batas instruksi hanya mengizinkan edit `ndkVersion` pada `app/build.gradle`; menaikkan compile SDK akan melanggar batas itu. Tidak ada artifact atau ukuran APK untuk run ini.
+Build memakai AGP 7.4.2, Gradle 7.6, JDK 11, compile SDK 33 dan NDK 25.2.9519653; target SDK tetap 29 dan ABI arm64-v8a. File Java launcher dan overlay dikembalikan ke implementasi semula. Karena `.so` prebuilt dan hasil ndkBuild memiliki nama yang sama, `jniLibs` tidak digunakan sebagai sumber packaging; file prebuilt tetap dilacak, dan APK menggunakan hasil kompilasi native terbaru.
 
-`git diff --check` dijalankan. Belum ada pengujian perangkat untuk toggle ON/OFF, perpindahan scene, tata letak, atau efek dan keamanan hook. Getter coin/key hanya mengubah nilai yang dibaca, bukan saldo permanen. Jika build kelak berhasil, artifact tersedia di halaman run tab Actions dengan nama `Mod-Void-debug-<run_number>`.
+Draft PR #2: run [50098158754](https://github.com/axellpemula/Mod-Void/actions/runs/50098158754) sukses pada commit `1bd06f8`, dengan artifact `Mod-Void-debug-11` (arsip 1.008.078 byte; bukan ukuran APK yang belum dikompresi). Unduh dari bagian Artifacts di halaman run tab Actions. Workflow mencatat ukuran APK pada annotation untuk run berikutnya.
+
+`git diff --check` dijalankan. Belum ada pengujian perangkat untuk toggle ON/OFF, perpindahan scene, tata letak, atau efek dan keamanan hook. Getter coin/key hanya mengubah nilai yang dibaca, bukan saldo permanen. Dump belum dicocokkan dengan binary game target sehingga fitur tidak boleh dianggap terverifikasi saat runtime.
