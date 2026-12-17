@@ -84,8 +84,9 @@ ClassGetText g_ClassGetName = nullptr;
 ClassGetText g_ClassGetNamespace = nullptr;
 ValueHook<int> g_RunCoins(9999), g_RunKeys(99), g_ScoreMultiplier(50);
 ValueHook<int> g_WalletCoins(9999), g_WalletKeys(99);
-ValueHook<bool> g_CharacterCheck(true), g_BoardCheck(true), g_FeatureCheck(true);
-ValueHook<bool> g_CharacterLockedCheck(false), g_FeatureIdCheck(true);
+ValueHook<bool> g_FreeCurrencyPurchase(true);
+using CloneCurrency = void* (*)(void*, const void*);
+CloneCurrency g_CloneCurrency = nullptr;
 ValueHook<bool> g_FreeRevive(true), g_SkipInterstitial(true), g_AutoRevive(true);
 using ReviveWithKeys = void (*)(void*, const void*);
 ReviveWithKeys g_ReviveWithKeys = nullptr;
@@ -176,46 +177,24 @@ int HookWalletCurrency(void* instance, int type, const void* method) {
     return reinterpret_cast<Original>(original)(instance, type, method);
 }
 
-// These checks do not grant ownership or create missing character/board data.
-bool HookCharacterCheck(void* instance, void* character, void* skin, const void* method) {
-    using Original = bool (*)(void*, void*, void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_CharacterCheck));
-    if (!original) return false;
-    if (instance && character && g_CharacterCheck.enabled.load(std::memory_order_relaxed)) return true;
-    return original(instance, character, skin, method);
-}
-
-bool HookBoardCheck(void* instance, void* board, void* upgrade, const void* method) {
-    using Original = bool (*)(void*, void*, void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_BoardCheck));
-    if (!original) return false;
-    if (instance && board && g_BoardCheck.enabled.load(std::memory_order_relaxed)) return true;
-    return original(instance, board, upgrade, method);
-}
-
-bool HookFeatureCheck(void* instance, int kind, const void* method) {
-    using Original = bool (*)(void*, int, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_FeatureCheck));
-    if (!original) return false;
-    if (instance && g_FeatureCheck.enabled.load(std::memory_order_relaxed)) return true;
-    return original(instance, kind, method);
-}
-
-// Separate overloads have independent trampolines but share their UI toggles.
-bool HookCharacterLocked(void* instance, void* identifier, const void* method) {
-    using Original = bool (*)(void*, void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_CharacterLockedCheck));
-    if (!original) return false;
-    if (instance && identifier && g_CharacterCheck.enabled.load(std::memory_order_relaxed)) return false;
-    return original(instance, identifier, method);
-}
-
-bool HookFeatureId(void* instance, void* featureId, const void* method) {
-    using Original = bool (*)(void*, void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_FeatureIdCheck));
-    if (!original) return false;
-    if (instance && featureId && g_FeatureCheck.enabled.load(std::memory_order_relaxed)) return true;
-    return original(instance, featureId, method);
+// Only the synchronous in-game currency purchase path is touched. Never mutate
+// the shared ProductData price: pass a separate Currency clone with zero value.
+void* HookPurchaseWithCurrency(void* instance, void* product, void* cost, const void* method) {
+    using Original = void* (*)(void*, void*, void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_FreeCurrencyPurchase));
+    if (!original) return nullptr;
+    if (!instance || !product || !cost || !g_CloneCurrency ||
+        !g_FreeCurrencyPurchase.enabled.load(std::memory_order_relaxed))
+        return original(instance, product, cost, method);
+    int type = 0;
+    memcpy(&type, static_cast<unsigned char*>(cost) + 0x10, sizeof(type));
+    // Do not reinterpret IAP, ad, or other payment types as free.
+    if (type != 1 && type != 2) return original(instance, product, cost, method);
+    void* clone = g_CloneCurrency(cost, nullptr);
+    if (!clone || clone == cost) return original(instance, product, cost, method);
+    int zero = 0;
+    memcpy(static_cast<unsigned char*>(clone) + 0x14, &zero, sizeof(zero));
+    return original(instance, product, clone, method);
 }
 
 // Override only the cost query; the normal revive flow still handles state.
@@ -464,9 +443,7 @@ void RenderUI() {
         IntHookControl("Run Keys", "##runkeys", g_RunKeys);
         IntHookControl("Wallet Coins (Read)", "##walletcoins", g_WalletCoins);
         IntHookControl("Wallet Keys (Read)", "##walletkeys", g_WalletKeys);
-        BoolHookControl("Character Check", g_CharacterCheck);
-        BoolHookControl("Board Check", g_BoardCheck);
-        BoolHookControl("Feature Check", g_FeatureCheck);
+        BoolHookControl("Free Coin/Key Purchase", g_FreeCurrencyPurchase);
     }
     ImGui::Separator();
     if (ImGui::CollapsingHeader("Power-ups", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -838,13 +815,12 @@ void* hack_thread(void*) {
         InstallValueHook(g_JetpackSpeed, 0x1F4D418, reinterpret_cast<void*>(HookJetpackSpeed));
         InstallValueHook(g_Distance, 0x1FBD394, reinterpret_cast<void*>(HookDistance));
         InstallValueHook(g_Fov, 0x1F5F940, reinterpret_cast<void*>(HookFov));
-        InstallValueHook(g_CharacterCheck, 0x23B6518, reinterpret_cast<void*>(HookCharacterCheck));
-        InstallValueHook(g_CharacterLockedCheck, 0x23B60E8, reinterpret_cast<void*>(HookCharacterLocked));
-        g_CharacterCheck.available = g_CharacterCheck.available || g_CharacterLockedCheck.available;
-        InstallValueHook(g_BoardCheck, 0x2396040, reinterpret_cast<void*>(HookBoardCheck));
-        InstallValueHook(g_FeatureCheck, 0x235010C, reinterpret_cast<void*>(HookFeatureCheck));
-        InstallValueHook(g_FeatureIdCheck, 0x2350010, reinterpret_cast<void*>(HookFeatureId));
-        g_FeatureCheck.available = g_FeatureCheck.available || g_FeatureIdCheck.available;
+        // Currency.Clone is a managed allocation; resolve it before exposing the control.
+        const uintptr_t cloneCurrency = getAbsoluteAddress("libil2cpp.so", 0x3D9A550);
+        if (IsExecutableTarget(cloneCurrency, 4)) {
+            g_CloneCurrency = reinterpret_cast<CloneCurrency>(cloneCurrency);
+            InstallValueHook(g_FreeCurrencyPurchase, 0x250B69C, reinterpret_cast<void*>(HookPurchaseWithCurrency));
+        }
         InstallValueHook(g_FreeRevive, 0x22C0840, reinterpret_cast<void*>(HookReviveCost));
         const uintptr_t reviveWithKeys = getAbsoluteAddress("libil2cpp.so", 0x218034C);
         if (IsExecutableTarget(reviveWithKeys, 4)) {

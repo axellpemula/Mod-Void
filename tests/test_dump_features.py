@@ -16,13 +16,10 @@ class DumpTargetsTest(unittest.TestCase):
 
     def test_targets(self):
         targets = [
+            ('ShopManager', 'private PurchaseEventData PurchaseWithCurrency(ProductData product, Currency cost)', '250B69C'),
+            ('Currency', 'public Currency Clone()', '3D9A550'),
             ('PowerConfig', 'public float GetDuration(int level)', '1F346BC'),
             ('JetpackPowerEffect', 'private float get_FlightSpeed()', '1F4D418'),
-            ('CharactersManager', 'public bool IsAvailable(string characterId, string skinId)', '23B6518'),
-            ('CharactersManager', 'public bool IsLocked(CharacterOutfitIdentifier characterOutfitId)', '23B60E8'),
-            ('FeatureUnlockManager', 'public bool IsFeatureUnlocked(string featureId)', '2350010'),
-            ('BoardsManager', 'public bool IsAvailable(string boardId, string upgrade)', '2396040'),
-            ('FeatureUnlockManager', 'public bool IsFeatureUnlocked(FeatureKind featureKind)', '235010C'),
             ('AdPlacementsManager', 'public bool ShouldShowInterstitial(string placementId)', '23814E4'),
             ('MainReviveSystem', 'public int GetReviveCost(float runTime)', '22C0840'),
             ('RunReviveScreen', 'protected override void OnPrepare()', '217F118'),
@@ -79,42 +76,39 @@ int main() {
             subprocess.run(['g++', '-std=c++17', str(source), '-o', str(executable)], check=True)
             subprocess.run([str(executable)], check=True)
 
-    def test_access_hooks_allow_null_optional_arguments_and_restore(self):
-        names = ('HookCharacterCheck', 'HookBoardCheck', 'HookCharacterLocked', 'HookFeatureId')
-        hooks = []
-        for name in names:
-            match = re.search(r'bool ' + name + r'\([^\n]*\) \{[\s\S]*?\n\}', self.native)
-            self.assertIsNotNone(match)
-            hooks.append(match.group(0))
+    def test_free_purchase_is_scoped_and_preserves_original_cost(self):
+        match = re.search(r'void\* HookPurchaseWithCurrency\([^\n]*\) \{[\s\S]*?\n\}', self.native)
+        self.assertIsNotNone(match)
         harness = r"""
 #include <atomic>
 #include <cassert>
+#include <cstring>
 template <typename T> struct ValueHook { std::atomic<bool> enabled{false}; void* original = nullptr; };
-ValueHook<bool> g_CharacterCheck, g_BoardCheck, g_CharacterLockedCheck, g_FeatureIdCheck, g_FeatureCheck;
+ValueHook<bool> g_FreeCurrencyPurchase;
 template <typename T> void* GetHookOriginal(ValueHook<T>& h) { return h.original; }
-bool original4(void*, void*, void*, const void*) { return false; }
-bool original2(void*, void*, const void*) { return true; }
-""" + '\n'.join(hooks) + r"""
+using CloneCurrency = void* (*)(void*, const void*);
+CloneCurrency g_CloneCurrency;
+struct Currency { char header[16]; int type; int value; };
+Currency clone; void* received = nullptr;
+void* makeClone(void* p, const void*) { clone = *static_cast<Currency*>(p); return &clone; }
+void* original(void*, void*, void* c, const void*) { received = c; return c; }
+""" + match.group(0) + r"""
 int main() {
-    void* p = reinterpret_cast<void*>(1);
-    g_CharacterCheck.original = reinterpret_cast<void*>(original4);
-    g_BoardCheck.original = reinterpret_cast<void*>(original4);
-    g_CharacterLockedCheck.original = reinterpret_cast<void*>(original2);
-    g_FeatureIdCheck.original = reinterpret_cast<void*>(original2);
-    assert(!HookCharacterCheck(p,p,nullptr,nullptr));
-    g_CharacterCheck.enabled = true;
-    assert(HookCharacterCheck(p,p,nullptr,nullptr));
-    assert(!HookCharacterCheck(p,nullptr,nullptr,nullptr));
-    assert(!HookCharacterLocked(p,p,nullptr));
-    g_CharacterCheck.enabled = false; assert(HookCharacterLocked(p,p,nullptr));
-    g_BoardCheck.enabled = true; assert(HookBoardCheck(p,p,nullptr,nullptr));
-    g_BoardCheck.enabled = false; assert(!HookBoardCheck(p,p,nullptr,nullptr));
-    g_FeatureCheck.enabled = true; assert(HookFeatureId(p,p,nullptr));
+    void* p = reinterpret_cast<void*>(1); Currency cost{}; cost.type = 1; cost.value = 100;
+    g_FreeCurrencyPurchase.original = reinterpret_cast<void*>(original); g_CloneCurrency = makeClone;
+    HookPurchaseWithCurrency(p,p,&cost,nullptr); assert(received == &cost && cost.value == 100);
+    g_FreeCurrencyPurchase.enabled = true; HookPurchaseWithCurrency(p,p,&cost,nullptr);
+    assert(received == &clone && clone.value == 0 && cost.value == 100);
+    cost.type = 2; HookPurchaseWithCurrency(p,p,&cost,nullptr); assert(received == &clone);
+    cost.type = 10; HookPurchaseWithCurrency(p,p,&cost,nullptr); assert(received == &cost);
+    cost.type = 13; HookPurchaseWithCurrency(p,p,&cost,nullptr); assert(received == &cost);
+    g_FreeCurrencyPurchase.enabled = false; cost.type = 1;
+    HookPurchaseWithCurrency(p,p,&cost,nullptr); assert(received == &cost && cost.value == 100);
 }
 """
         with tempfile.TemporaryDirectory() as tmp:
-            source = pathlib.Path(tmp) / 'access.cpp'
-            executable = pathlib.Path(tmp) / 'access-test'
+            source = pathlib.Path(tmp) / 'purchase.cpp'
+            executable = pathlib.Path(tmp) / 'purchase-test'
             source.write_text(harness, encoding='utf-8')
             subprocess.run(['g++', '-std=c++17', str(source), '-o', str(executable)], check=True)
             subprocess.run([str(executable)], check=True)
