@@ -46,7 +46,7 @@ def die(msg: str) -> None:
 
 
 def log(msg: str) -> None:
-    print(f"[inject] {msg}")
+    print(f"::notice::{msg}")
 
 
 def smali_roots(game: str):
@@ -104,8 +104,11 @@ def strip_load_calls(game: str, deleted: set) -> None:
                     with open(path, "w", encoding="utf-8") as f:
                         f.writelines(out)
     log(f"loadLibrary/load mod dibuang: {removed}")
-    for p, lib in sorted(warned):
-        log(f"CATATAN loadLibrary lain (tidak disentuh): {p} -> {lib}")
+    if warned:
+        head = sorted(warned)[:6]
+        log("loadLibrary lain TIDAK disentuh: "
+            + "; ".join(f"{p}->{l}" for p, l in head)
+            + (f" (+{len(warned)-6} lagi)" if len(warned) > 6 else ""))
 
 
 def strip_mod_references(game: str) -> None:

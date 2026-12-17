@@ -165,6 +165,61 @@ jobs:
           done
           unzip -l /tmp/game.apk | grep -E '\.so$' || true
 
+      - name: Diagnosa build (metadata/dump-bounds/apk)
+        run: |
+          python3 - <<'PYEOF'
+          import zipfile, struct, re, glob, os
+          out = []
+          src = "/tmp/game.apk"
+          with zipfile.ZipFile(src) as z:
+              names = z.namelist()
+              dex = [n for n in names if n.endswith(".dex")]
+              so = [n for n in names if n.startswith("lib/arm64-v8a/") and n.endswith(".so")]
+              il2 = [i for i in z.infolist() if i.filename.endswith("libil2cpp.so")]
+              big = [i for i in z.infolist()
+                     if (i.filename.endswith(".obb") or i.filename.startswith("assets/"))
+                     and i.file_size > 5_000_000]
+              out.append(f"APK: dex={len(dex)}({','.join(os.path.basename(d) for d in dex)}) "
+                         f"arm64_so={len(so)} il2cpp={il2[0].file_size if il2 else 'HILANG'}")
+              out.append("obb/asset besar: "
+                         + (", ".join(f"{i.filename}={i.file_size}" for i in big[:4]) or "tidak ada (self-contained?)"))
+          mdp = glob.glob("/tmp/game/**/global-metadata.dat", recursive=True)
+          if mdp:
+              with open(mdp[0], "rb") as f:
+                  hdr = f.read(8)
+              if hdr[:4] == b"\xAF\xB1\xB1\xFA":
+                  ver = struct.unpack("<i", hdr[4:8])[0]
+                  out.append(f"global-metadata: v{ver} ({os.path.getsize(mdp[0])} byte)")
+              else:
+                  out.append(f"global-metadata: magic tak dikenal {hdr[:4]!r}")
+          else:
+              out.append("global-metadata: TIDAK ADA di hasil decode")
+          rvas = []
+          with open("dump.cs", encoding="utf-8", errors="replace") as f:
+              for line in f:
+                  m = re.search(r"RVA:\s*0x([0-9A-Fa-f]+)", line)
+                  if m:
+                      rvas.append(int(m.group(1), 16))
+          if rvas and il2:
+              with zipfile.ZipFile(src) as z:
+                  data = z.read(il2[0].filename)
+              if data[:4] == b"\x7fELF":
+                  e_phoff = struct.unpack_from("<Q", data, 32)[0]
+                  e_phentsize = struct.unpack_from("<H", data, 54)[0]
+                  e_phnum = struct.unpack_from("<H", data, 56)[0]
+                  maxx = 0
+                  for i in range(e_phnum):
+                      o = e_phoff + i * e_phentsize
+                      p_type, p_flags = struct.unpack_from("<II", data, o)
+                      p_vaddr, p_filesz = struct.unpack_from("<QQ", data, o + 16)
+                      if p_type == 1 and (p_flags & 1):
+                          maxx = max(maxx, p_vaddr + p_filesz)
+                  mx = max(rvas)
+                  status = "COCOK" if mx < maxx else "TIDAK COCOK!!!"
+                  out.append(f"dump.cs: {len(rvas)} RVA max=0x{mx:X}; libil2cpp .text end=0x{maxx:X} -> {status}")
+          for line in out:
+              print(f"::notice::DIAG {line}")
+          PYEOF
       - name: Inject mod (buang mod lama + smali + .so)
         run: |
           java -jar /tmp/apktool.jar d -f -o /tmp/game /tmp/game.apk
