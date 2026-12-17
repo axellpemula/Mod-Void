@@ -79,11 +79,36 @@ jobs:
             echo "::notice::game.bin sudah ada dari pixeldrain/cache (size=$SIZE)"
             exit 0
           fi
-          ALT="${{ vars.GAME_APK_URL }}"
-          if [ -n "$ALT" ]; then
-            echo "::notice::coba repo variable GAME_APK_URL"
-            curl -fL --retry 3 --retry-delay 10 --max-time 1800 \
-              -A "Mozilla/5.0" -o /tmp/game.bin "$ALT" || true
+          # Google Drive (link alternatif dari user) - konfirmasi token untuk file besar
+          DRIVE_ID="1GoaAtSdO88KNSrJENytZVbWlNHCOa2Uo"
+          echo "::notice::coba Google Drive id=$DRIVE_ID"
+          curl -fL --retry 3 --retry-delay 5 --max-time 600 \
+            -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" \
+            -o /tmp/game.bin \
+            "https://drive.usercontent.google.com/download?id=$DRIVE_ID&export=download&confirm=t" || true
+          SIZE=$(wc -c < /tmp/game.bin 2>/dev/null || echo 0)
+          if [ "$SIZE" -lt 1000000 ]; then
+            # Ambil halaman interstitial -> token confirm -> ulang
+            TOKEN=$(curl -sL --max-time 120 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" \
+              -c /tmp/gdrive.cookies "https://drive.google.com/uc?export=download&id=$DRIVE_ID" \
+              | grep -oE "confirm=[0-9A-Za-z_-]+" | head -1 | cut -d= -f2 || true)
+            if [ -n "$TOKEN" ]; then
+              curl -fL --retry 3 --retry-delay 5 --max-time 1800 \
+                -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" -b /tmp/gdrive.cookies \
+                -o /tmp/game.bin \
+                "https://drive.google.com/uc?export=download&id=$DRIVE_ID&confirm=$TOKEN" || true
+            fi
+          fi
+          SIZE=$(wc -c < /tmp/game.bin 2>/dev/null || echo 0)
+          echo "::notice::google drive hasil size=$SIZE"
+          if [ "$SIZE" -lt 1000000 ]; then
+            rm -f /tmp/game.bin
+            ALT="${{ vars.GAME_APK_URL }}"
+            if [ -n "$ALT" ]; then
+              echo "::notice::coba repo variable GAME_APK_URL"
+              curl -fL --retry 3 --retry-delay 10 --max-time 1800 \
+                -A "Mozilla/5.0" -o /tmp/game.bin "$ALT" || true
+            fi
           fi
           SIZE=$(wc -c < /tmp/game.bin 2>/dev/null || echo 0)
           if [ "$SIZE" -lt 1000000 ]; then
