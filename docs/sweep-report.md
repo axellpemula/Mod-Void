@@ -6,7 +6,7 @@
 
 | Fitur | Kelas | Signature | RVA | Teknik | Baris |
 |---|---|---|---|---|---:|
-| Jump Limit 9999 | CharacterMotorAbilities | public int get_JumpLimit() | 0x1F49A80 | patch arm64, restore | 11522 |
+| Jump No Limit | CharacterMotorAbilities | public int get_JumpLimit() | 0x1F49A80 | patch arm64, restore | 11522 |
 | No Lower Collision | CharacterMotorAbilities | public bool get_NoLowerCollision() | 0x1F4BFDC | patch arm64, restore | 11534 |
 | No Corner Collision | CharacterMotorAbilities | public bool get_NoCornerCollision() | 0x1F4BBE8 | patch arm64, restore | 11537 |
 | Speed multiplier | CharacterMotorAbilities | public float get_SpeedMultiplier() | 0x1F4CEFC | hook / bypass | 11498 |
@@ -18,6 +18,11 @@
 | Roll duration | CharacterMotorAbilities | public float get_RollDuration() | 0x1F4CF1C | hook / bypass | 11543 |
 | Available run coins | RunSessionData | public int get_AvailableCoinsForUse() | 0x1FBD3B8 | hook / bypass | 58937 |
 | Available run keys | RunSessionData | public int get_AvailableKeysForUse() | 0x1FBD3AC | hook / bypass | 58934 |
+| Wallet Coins / Keys (Read) | WalletModel | public int GetCurrency(CurrencyType type) | 0x3DF9CAC | hook / bypass; enum 1/2 | 698124 |
+| Score Multiplier | CoreRunMultiplier | public int get_TotalValue() | 0x1FBC188 | hook / bypass | 58729 |
+| Power Duration | PowerConfig | public float GetDuration(int level) | 0x1F346BC | hook / bypass | 6666 |
+| Run Distance (Read) | RunSessionData | public float get_Distance() | 0x1FBD394 | hook / bypass | 58928 |
+| FOV | CameraConfig | public float get_FieldOfView() | 0x1F5F940 | hook / bypass | 44943 |
 
 Belum diverifikasi: kesesuaian dump terhadap binary game sebenarnya, keamanan panjang prologue dan alias RVA, ABI saat runtime, efek fitur, dan perpindahan scene. Repo tidak menyertakan libil2cpp.so target. Jangan menggunakan offset ini pada build lain.
 
@@ -38,7 +43,7 @@ Semua pada `CharacterMotorAbilities`, kecuali disebut lain. Teknik float yang di
 | Lower collision flag | bool get_NoLowerCollision() | 0x1F4BFDC | 11534 | patch, diimplementasikan |
 | Corner collision flag | bool get_NoCornerCollision() | 0x1F4BBE8 | 11537 | patch, diimplementasikan |
 
-Baris kandidat float harus diverifikasi ulang sebelum implementasi; lima kandidat tambahan (air jump height, dive speed, roll duration, dan kedua collision flag) kini diimplementasikan. `UserSettings.getSoftCurrencyAmount` dan dua RVA contoh `0xCB77D8` / `0x1F30D2C` tidak ditemukan di dump ini. Override getter economy yang diimplementasikan hanya untuk run, bukan mutasi saldo tersimpan. Fitur power-up, game flow, kosmetik, misi, dan lead lainnya belum diimplementasikan. Getter `ReviveStateContext.get_CanRevive()` ada, tetapi memaksakannya berisiko memintas penyiapan state revive, sehingga tidak digunakan.
+Baris kandidat float harus diverifikasi ulang sebelum implementasi; lima kandidat tambahan (air jump height, dive speed, roll duration, dan kedua collision flag) kini diimplementasikan. `UserSettings.getSoftCurrencyAmount` dan dua RVA contoh `0xCB77D8` / `0x1F30D2C` tidak ditemukan di dump ini. Override coin/key run dan wallet mengubah hasil getter, bukan saldo tersimpan. Power Duration mengubah durasi yang diminta dari config dan dapat tidak mengubah power-up yang sudah aktif. Fitur revive, time scale, kosmetik, misi, iklan, dan lead lainnya belum diimplementasikan. Getter `ReviveStateContext.get_CanRevive()` ada, tetapi memaksakannya berisiko memintas penyiapan state revive, sehingga tidak digunakan.
 
 ## Build dan QA
 

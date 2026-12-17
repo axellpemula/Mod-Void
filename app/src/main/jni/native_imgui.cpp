@@ -72,17 +72,24 @@ template <typename T> struct ValueHook {
 };
 ValueHook<float> g_Speed(2.0f), g_Gravity(-10.0f), g_JumpHeight(10.0f);
 ValueHook<float> g_LaneDuration(0.1f), g_AirJumpHeight(10.0f), g_DiveSpeed(20.0f), g_RollDuration(0.5f);
-ValueHook<int> g_RunCoins(9999), g_RunKeys(99);
+ValueHook<float> g_PowerDuration(120.0f), g_Fov(75.0f), g_Distance(1000.0f);
+ValueHook<int> g_RunCoins(9999), g_RunKeys(99), g_ScoreMultiplier(50);
+ValueHook<int> g_WalletCoins(9999), g_WalletKeys(99);
 
-template <typename T> T CallValueHook(ValueHook<T>& state, void* instance, const void* method) {
-    using Original = T (*)(void*, const void*);
+template <typename T> void* GetHookOriginal(ValueHook<T>& state) {
     void* original = state.original.load(std::memory_order_acquire);
     if (!original) {
         pthread_mutex_lock(&g_HookInstallMutex);
         original = state.original.load(std::memory_order_acquire);
         pthread_mutex_unlock(&g_HookInstallMutex);
     }
-    if (!original) return T(); // Installation failed; the entry should not redirect here.
+    return original;
+}
+
+template <typename T> T CallValueHook(ValueHook<T>& state, void* instance, const void* method) {
+    using Original = T (*)(void*, const void*);
+    void* original = GetHookOriginal(state);
+    if (!original) return T();
     if (instance && state.enabled.load(std::memory_order_relaxed))
         return state.value.load(std::memory_order_relaxed);
     return reinterpret_cast<Original>(original)(instance, method);
@@ -98,7 +105,31 @@ VALUE_CALLBACK(HookDiveSpeed, float, g_DiveSpeed)
 VALUE_CALLBACK(HookRollDuration, float, g_RollDuration)
 VALUE_CALLBACK(HookRunCoins, int, g_RunCoins)
 VALUE_CALLBACK(HookRunKeys, int, g_RunKeys)
+VALUE_CALLBACK(HookScoreMultiplier, int, g_ScoreMultiplier)
+VALUE_CALLBACK(HookFov, float, g_Fov)
+VALUE_CALLBACK(HookDistance, float, g_Distance)
 #undef VALUE_CALLBACK
+
+// PowerConfig.GetDuration(int level), not the parameterless Power.GetDuration.
+float HookPowerDuration(void* instance, int level, const void* method) {
+    using Original = float (*)(void*, int, const void*);
+    void* original = GetHookOriginal(g_PowerDuration);
+    if (!original) return 0.0f;
+    if (instance && g_PowerDuration.enabled.load(std::memory_order_relaxed))
+        return g_PowerDuration.value.load(std::memory_order_relaxed);
+    return reinterpret_cast<Original>(original)(instance, level, method);
+}
+
+// WalletModel.GetCurrency(CurrencyType): only intercept Coins and Keys reads.
+int HookWalletCurrency(void* instance, int type, const void* method) {
+    using Original = int (*)(void*, int, const void*);
+    void* original = GetHookOriginal(g_WalletCoins);
+    if (!original) return 0;
+    ValueHook<int>* state = type == 1 ? &g_WalletCoins : type == 2 ? &g_WalletKeys : nullptr;
+    if (instance && state && state->enabled.load(std::memory_order_relaxed))
+        return state->value.load(std::memory_order_relaxed);
+    return reinterpret_cast<Original>(original)(instance, type, method);
+}
 
 // Do not read an RVA outside a readable executable libil2cpp mapping. This is
 // not a build-identity check: offsets still require the exact matching game.
@@ -246,34 +277,40 @@ void RenderUI() {
     }
 
     if (!g_PatchesReady) ImGui::TextWrapped("Menunggu libil2cpp.so (arm64).");
-    ImGui::TextWrapped("RVA hanya untuk build game yang cocok dengan dump.cs.");
+    ImGui::Text("FPS: %.1f", io.Framerate);
+    ImGui::Separator();
     if (ImGui::CollapsingHeader("Player", ImGuiTreeNodeFlags_DefaultOpen)) {
-        PatchCheckbox("Jump Limit 9999", &isJumpLimit, hexPatches.JumpLimit);
-        PatchCheckbox("No Lower Collision", &isNoLowerCollision, hexPatches.NoLowerCollision);
+        PatchCheckbox("Jump No Limit", &isJumpLimit, hexPatches.JumpLimit);
+        PatchCheckbox("No Low Collision", &isNoLowerCollision, hexPatches.NoLowerCollision);
         PatchCheckbox("No Corner Collision", &isNoCornerCollision, hexPatches.NoCornerCollision);
-        FloatHookControl("Speed Multiplier", "##speed", g_Speed, 0.1f, 5.0f);
+        FloatHookControl("Speed", "##speed", g_Speed, 0.1f, 5.0f);
         FloatHookControl("Gravity", "##gravity", g_Gravity, -100.0f, -0.1f);
         FloatHookControl("Jump Height", "##jumpheight", g_JumpHeight, 0.1f, 50.0f);
-        FloatHookControl("Lane Change Duration", "##lane", g_LaneDuration, 0.02f, 1.0f);
-        FloatHookControl("Air Jump Height", "##airjump", g_AirJumpHeight, 0.1f, 50.0f);
+        FloatHookControl("Lane Time", "##lane", g_LaneDuration, 0.02f, 1.0f);
+        FloatHookControl("Air Jump", "##airjump", g_AirJumpHeight, 0.1f, 50.0f);
         FloatHookControl("Dive Speed", "##dive", g_DiveSpeed, 0.1f, 100.0f);
         FloatHookControl("Roll Duration", "##roll", g_RollDuration, 0.05f, 5.0f);
     }
     ImGui::Separator();
     if (ImGui::CollapsingHeader("Economy", ImGuiTreeNodeFlags_DefaultOpen)) {
-        ImGui::TextWrapped("Override getter saat run; bukan saldo tersimpan.");
-        IntHookControl("Available Run Coins", "##runcoins", g_RunCoins);
-        IntHookControl("Available Run Keys", "##runkeys", g_RunKeys);
+        IntHookControl("Run Coins", "##runcoins", g_RunCoins);
+        IntHookControl("Run Keys", "##runkeys", g_RunKeys);
+        IntHookControl("Wallet Coins (Read)", "##walletcoins", g_WalletCoins);
+        IntHookControl("Wallet Keys (Read)", "##walletkeys", g_WalletKeys);
     }
     ImGui::Separator();
-    if (ImGui::CollapsingHeader("Power-ups", ImGuiTreeNodeFlags_DefaultOpen)) ImGui::TextUnformatted("Belum tersedia.");
+    if (ImGui::CollapsingHeader("Power-ups", ImGuiTreeNodeFlags_DefaultOpen)) {
+        FloatHookControl("Power Duration", "##powerduration", g_PowerDuration, 1.0f, 600.0f);
+    }
     ImGui::Separator();
-    if (ImGui::CollapsingHeader("Game Flow", ImGuiTreeNodeFlags_DefaultOpen)) ImGui::TextUnformatted("Belum tersedia.");
+    if (ImGui::CollapsingHeader("Game Flow", ImGuiTreeNodeFlags_DefaultOpen)) {
+        IntHookControl("Score Multiplier", "##scoremultiplier", g_ScoreMultiplier);
+        FloatHookControl("Run Distance (Read)", "##distance", g_Distance, 0.0f, 100000.0f);
+    }
     ImGui::Separator();
-    if (ImGui::CollapsingHeader("Misc", ImGuiTreeNodeFlags_DefaultOpen)) ImGui::TextUnformatted("Belum tersedia.");
-    ImGui::Separator();
-    ImGui::Text("FPS: %.1f", io.Framerate);
-    ImGui::Text("Viewport: %dx%d (scale %.2f)", g_Width, g_Height, g_Scale);
+    if (ImGui::CollapsingHeader("Misc", ImGuiTreeNodeFlags_DefaultOpen)) {
+        FloatHookControl("FOV", "##fov", g_Fov, 30.0f, 130.0f);
+    }
     ImGui::End();
 }
 
@@ -600,6 +637,12 @@ void* hack_thread(void*) {
         InstallValueHook(g_RollDuration, 0x1F4CF1C, reinterpret_cast<void*>(HookRollDuration));
         InstallValueHook(g_RunCoins, 0x1FBD3B8, reinterpret_cast<void*>(HookRunCoins));
         InstallValueHook(g_RunKeys, 0x1FBD3AC, reinterpret_cast<void*>(HookRunKeys));
+        InstallValueHook(g_WalletCoins, 0x3DF9CAC, reinterpret_cast<void*>(HookWalletCurrency));
+        g_WalletKeys.available = g_WalletCoins.available;
+        InstallValueHook(g_ScoreMultiplier, 0x1FBC188, reinterpret_cast<void*>(HookScoreMultiplier));
+        InstallValueHook(g_PowerDuration, 0x1F346BC, reinterpret_cast<void*>(HookPowerDuration));
+        InstallValueHook(g_Distance, 0x1FBD394, reinterpret_cast<void*>(HookDistance));
+        InstallValueHook(g_Fov, 0x1F5F940, reinterpret_cast<void*>(HookFov));
         g_PatchesReady = true;
     }
     pthread_mutex_unlock(&g_ContextMutex);
