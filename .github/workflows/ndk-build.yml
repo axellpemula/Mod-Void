@@ -67,14 +67,50 @@ jobs:
           SIZE=$(wc -c < /tmp/game.bin 2>/dev/null || echo 0)
           echo "::notice::pixeldrain http=$CODE size=$SIZE"
           if [ "$CODE" != "200" ] || [ "$SIZE" -lt 1000000 ]; then
-            echo "::error::pixeldrain gagal (http=$CODE size=$SIZE) - 404=file hilang, 429/403=limit IP runner; sumber alternatif diperlukan"
-            exit 1
+            echo "::warning::pixeldrain gagal (http=$CODE size=$SIZE) - lanjut ke sumber fallback"
+            rm -f /tmp/game.bin
           fi
-          ls -la /tmp/game.bin
+          ls -la /tmp/game.bin 2>/dev/null || true
+
+      - name: Fallback source (repo variable GAME_APK_URL / release game-apk)
+        run: |
+          SIZE=$(wc -c < /tmp/game.bin 2>/dev/null || echo 0)
+          if [ "$SIZE" -ge 1000000 ]; then
+            echo "::notice::game.bin sudah ada dari pixeldrain/cache (size=$SIZE)"
+            exit 0
+          fi
+          ALT="${{ vars.GAME_APK_URL }}"
+          if [ -n "$ALT" ]; then
+            echo "::notice::coba repo variable GAME_APK_URL"
+            curl -fL --retry 3 --retry-delay 10 --max-time 1800 \
+              -A "Mozilla/5.0" -o /tmp/game.bin "$ALT" || true
+          fi
+          SIZE=$(wc -c < /tmp/game.bin 2>/dev/null || echo 0)
+          if [ "$SIZE" -lt 1000000 ]; then
+            REL=$(curl -s -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+              "https://api.github.com/repos/${{ github.repository }}/releases/tags/game-apk" || true)
+            URL=$(printf '%s' "$REL" | jq -r '[.assets[]? | select(.name | endswith(".apk"))][0].browser_download_url // empty')
+            if [ -n "$URL" ]; then
+              echo "::notice::coba release game-apk: $URL"
+              curl -fL --retry 3 --retry-delay 10 --max-time 1800 \
+                -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+                -H "Accept: application/octet-stream" \
+                -o /tmp/game.bin "$URL" || true
+            else
+              echo "::warning::release tag game-apk belum ada / tanpa aset .apk"
+            fi
+          fi
+          SIZE=$(wc -c < /tmp/game.bin 2>/dev/null || echo 0)
+          echo "::notice::game.bin hasil fallback size=$SIZE"
+          test "$SIZE" -ge 1000000
 
       - name: Prepare game.apk (dari cache atau unduhan)
         run: |
-          test -s /tmp/game.bin
+          SIZE=$(wc -c < /tmp/game.bin 2>/dev/null || echo 0)
+          if [ "$SIZE" -lt 1000000 ]; then
+            echo "::error::sumber APK kosong/kecil (size=$SIZE) - unggah APK ke release tag game-apk atau set variable GAME_APK_URL"
+            exit 1
+          fi
           mkdir -p obb
           # Bisa langsung APK atau zip berisi APK (+ mungkin OBB).
           if unzip -l /tmp/game.bin 2>/dev/null | grep -q "AndroidManifest.xml"; then
