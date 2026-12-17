@@ -68,18 +68,38 @@ jobs:
           fi
           unzip -l /tmp/game.apk | head -5
 
-      - name: Inject mod
+      - name: Inject mod (smali + .so)
         run: |
           java -jar /tmp/apktool.jar d -f -o /tmp/game /tmp/game.apk
-          java -jar /tmp/apktool.jar d -f -o /tmp/overlay app/build/bin/app.apk
           python3 .github/inject.py \
             --game /tmp/game \
-            --overlay /tmp/overlay \
             --so app/src/main/libs/arm64-v8a/libnative_imgui.so
+          # Dex overlay: ambil classes*.dex dari app.apk (nama dex template
+          # non-standar classes13.dex — apktool tidak mengeluarkannya sebagai
+          # smali, jadi dex asli dipakai utuh dan disuntik setelah build).
+          rm -rf /tmp/odex && mkdir -p /tmp/odex
+          unzip -o -j app/build/bin/app.apk 'classes*.dex' -d /tmp/odex
+          if ls /tmp/odex/classes*.dex >/dev/null 2>&1; then
+            OVL=$(ls /tmp/odex/classes*.dex | head -1)
+          else
+            OVL=app/build/outputs/imgui-overlay.dex
+          fi
+          echo "OVL=$OVL" >> "$GITHUB_ENV"
+          ls -la "$OVL"
 
-      - name: Rebuild + sign
+      - name: Rebuild + suntik dex + sign
         run: |
           java -jar /tmp/apktool.jar b /tmp/game -o /tmp/modded.apk
+          # Suntik dex overlay sebagai classesN.dex berikutnya (multidex
+          # native: ART membaca semua classes*.dex, minSdk 21).
+          MAX=$(unzip -l /tmp/modded.apk | grep -oE 'classes[0-9]*\.dex' \
+                | sed -E 's/classes([0-9]*)\.dex/\1/' | sed 's/^$/1/' \
+                | sort -n | tail -1)
+          MAX=${MAX:-0}
+          if [ "$MAX" -le 1 ]; then NAME=classes2.dex; else NAME="classes$((MAX+1)).dex"; fi
+          cp "$OVL" "/tmp/$NAME"
+          zip -q -j /tmp/modded.apk "/tmp/$NAME"
+          unzip -l /tmp/modded.apk | grep -E 'classes.*\.dex'
           java -jar /tmp/uber-apk-signer.jar -a /tmp/modded.apk -o /tmp/signed
           SIGNED=$(ls /tmp/signed/*-aligned-debugSigned.apk 2>/dev/null || ls /tmp/signed/*.apk | head -1)
           cp "$SIGNED" subwaysurf-3.73.0-modded.apk

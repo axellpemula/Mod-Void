@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Suntik mod Void Mod ke APK hasil decode apktool.
+"""Suntik mod Void Mod ke APK hasil decode apktool (hanya sisi SMALI + .so).
 
-Dipanggil build.yml dengan:
+Dipanggil build.yml:
   python3 .github/inject.py --game <dir hasil apktool d APK game> \
-      --overlay <dir hasil apktool d app/build/bin/app.apk> \
       --so <libnative_imgui.so>
 
-Langkah: cek arm64 -> salin .so -> salin smali com.aide.imgui ->
-patch onCreate activity LAUNCHER dengan MainActivity.Start (INVOKE_SNIPPET
-sama persis dengan MainActivity.INVOKE_SNIPPET di source template).
+- Cek game harus arm64 (lib/arm64-v8a/libil2cpp.so ada).
+- Salin .so mod ke lib/arm64-v8a/.
+- Suntik invoke-static MainActivity.Start ke onCreate activity LAUNCHER
+  (snippet sama persis dengan MainActivity.INVOKE_SNIPPET di source template).
+
+Class overlay TIDAK lewat smali: dex-nya ditambahkan sebagai classesN.dex
+setelah `apktool b` (lihat build.yml) — ART membaca semua classes*.dex.
 """
 import argparse
 import glob
@@ -19,6 +22,8 @@ import sys
 import xml.etree.ElementTree as ET
 
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+SNIPPET = ("    invoke-static {p0}, "
+           "Lcom/aide/imgui/MainActivity;->Start(Landroid/content/Context;)V\n")
 
 
 def die(msg: str) -> None:
@@ -49,7 +54,6 @@ def find_launcher(root) -> str | None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--game", required=True)
-    ap.add_argument("--overlay", required=True)
     ap.add_argument("--so", required=True)
     a = ap.parse_args()
 
@@ -65,20 +69,7 @@ def main() -> None:
     os.makedirs(dst_lib, exist_ok=True)
     shutil.copy2(a.so, os.path.join(dst_lib, "libnative_imgui.so"))
 
-    # 3. Salin smali overlay (com.aide.imgui.*) ke smali base game.
-    src_imgui = None
-    for d in sorted(glob.glob(os.path.join(a.overlay, "smali*"))):
-        p = os.path.join(d, "com", "aide", "imgui")
-        if os.path.isdir(p):
-            src_imgui = p
-            break
-    if src_imgui is None:
-        die("class com.aide.imgui tidak ditemukan di app/build/bin/app.apk")
-    base_smali = os.path.join(a.game, "smali")
-    shutil.copytree(src_imgui, os.path.join(base_smali, "com", "aide", "imgui"),
-                    dirs_exist_ok=True)
-
-    # 4. Activity LAUNCHER dari manifest hasil decode.
+    # 3. Activity LAUNCHER dari manifest hasil decode.
     root = ET.parse(os.path.join(a.game, "AndroidManifest.xml")).getroot()
     pkg = root.get("package")
     target = find_launcher(root)
@@ -89,7 +80,7 @@ def main() -> None:
     elif "." not in target:
         target = pkg + "." + target
 
-    # 5. File smali activity tsb (cari di semua folder smali*).
+    # 4. File smali activity tsb (cari di semua folder smali*).
     rel = target.replace(".", "/") + ".smali"
     smali_file = None
     for d in sorted(glob.glob(os.path.join(a.game, "smali*"))):
@@ -98,9 +89,10 @@ def main() -> None:
             smali_file = p
             break
     if smali_file is None:
-        die(f"file smali untuk {target} tidak ditemukan")
+        found = sorted(glob.glob(os.path.join(a.game, "smali*")))
+        die(f"file smali untuk {target} tidak ditemukan (folder: {found})")
 
-    # 6. Sisipkan invoke-static setelah invoke-super onCreate(Bundle).
+    # 5. Sisipkan invoke-static setelah invoke-super onCreate(Bundle).
     with open(smali_file, encoding="utf-8") as f:
         lines = f.readlines()
     if any("Lcom/aide/imgui/MainActivity;->Start" in l for l in lines):
@@ -130,9 +122,7 @@ def main() -> None:
     if insert_at is None:
         die(f"gagal menentukan titik sisip di {smali_file}")
 
-    snippet = ("    invoke-static {p0}, "
-               "Lcom/aide/imgui/MainActivity;->Start(Landroid/content/Context;)V\n")
-    lines.insert(insert_at, snippet)
+    lines.insert(insert_at, SNIPPET)
     with open(smali_file, "w", encoding="utf-8") as f:
         f.writelines(lines)
     print(f"OK: package={pkg}, launcher={target}, smali={smali_file}, "
