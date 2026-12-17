@@ -74,6 +74,14 @@ template <typename T> struct ValueHook {
 ValueHook<float> g_Speed(2.0f), g_Gravity(-10.0f), g_JumpHeight(10.0f);
 ValueHook<float> g_LaneDuration(0.1f), g_AirJumpHeight(10.0f), g_DiveSpeed(20.0f), g_RollDuration(0.5f);
 ValueHook<float> g_PowerDuration(120.0f), g_Fov(75.0f), g_Distance(1000.0f);
+ValueHook<float> g_MagnetTime(120.0f), g_JetpackTime(120.0f), g_SneakerTime(120.0f);
+ValueHook<float> g_BoardTime(120.0f), g_ScoreBoostTime(120.0f), g_DoubleScoreTime(120.0f);
+ValueHook<float> g_JetpackSpeed(100.0f);
+using ObjectGetClass = void* (*)(void*);
+using ClassGetText = const char* (*)(void*);
+ObjectGetClass g_ObjectGetClass = nullptr;
+ClassGetText g_ClassGetName = nullptr;
+ClassGetText g_ClassGetNamespace = nullptr;
 ValueHook<int> g_RunCoins(9999), g_RunKeys(99), g_ScoreMultiplier(50);
 ValueHook<int> g_WalletCoins(9999), g_WalletKeys(99);
 ValueHook<bool> g_CharacterCheck(true), g_BoardCheck(true), g_FeatureCheck(true);
@@ -121,13 +129,34 @@ VALUE_CALLBACK(HookRunKeys, int, g_RunKeys)
 VALUE_CALLBACK(HookScoreMultiplier, int, g_ScoreMultiplier)
 VALUE_CALLBACK(HookFov, float, g_Fov)
 VALUE_CALLBACK(HookDistance, float, g_Distance)
+VALUE_CALLBACK(HookJetpackSpeed, float, g_JetpackSpeed)
 #undef VALUE_CALLBACK
 
 // PowerConfig.GetDuration(int level), not the parameterless Power.GetDuration.
+// Specific config overrides take priority over the existing all-powers toggle.
+ValueHook<float>* FindPowerDurationOverride(void* instance) {
+    if (!instance || !g_ObjectGetClass || !g_ClassGetName || !g_ClassGetNamespace) return nullptr;
+    void* klass = g_ObjectGetClass(instance);
+    if (!klass) return nullptr;
+    const char* name = g_ClassGetName(klass);
+    const char* namespaze = g_ClassGetNamespace(klass);
+    if (!name || !namespaze || strcmp(namespaze, "SYBO.RunnerCore.Powers") != 0) return nullptr;
+    if (strcmp(name, "PowerConfigMagnet") == 0) return &g_MagnetTime;
+    if (strcmp(name, "PowerConfigJetpack") == 0) return &g_JetpackTime;
+    if (strcmp(name, "PowerConfigSuperSneaker") == 0) return &g_SneakerTime;
+    if (strcmp(name, "PowerConfigDefaultBoard") == 0) return &g_BoardTime;
+    if (strcmp(name, "PowerConfigScoreBooster") == 0) return &g_ScoreBoostTime;
+    if (strcmp(name, "PowerConfigDoubleScore") == 0) return &g_DoubleScoreTime;
+    return nullptr;
+}
+
 float HookPowerDuration(void* instance, int level, const void* method) {
     using Original = float (*)(void*, int, const void*);
     void* original = GetHookOriginal(g_PowerDuration);
     if (!original) return 0.0f;
+    ValueHook<float>* specific = FindPowerDurationOverride(instance);
+    if (specific && specific->enabled.load(std::memory_order_relaxed))
+        return specific->value.load(std::memory_order_relaxed);
     if (instance && g_PowerDuration.enabled.load(std::memory_order_relaxed))
         return g_PowerDuration.value.load(std::memory_order_relaxed);
     return reinterpret_cast<Original>(original)(instance, level, method);
@@ -411,6 +440,13 @@ void RenderUI() {
     ImGui::Separator();
     if (ImGui::CollapsingHeader("Power-ups", ImGuiTreeNodeFlags_DefaultOpen)) {
         FloatHookControl("Power Duration", "##powerduration", g_PowerDuration, 1.0f, 600.0f);
+        FloatHookControl("Magnet Time", "##magnettime", g_MagnetTime, 1.0f, 600.0f);
+        FloatHookControl("Jetpack Time", "##jetpacktime", g_JetpackTime, 1.0f, 600.0f);
+        FloatHookControl("Sneakers Time", "##sneakertime", g_SneakerTime, 1.0f, 600.0f);
+        FloatHookControl("Board Time", "##boardtime", g_BoardTime, 1.0f, 600.0f);
+        FloatHookControl("Score Boost Time", "##scoreboosttime", g_ScoreBoostTime, 1.0f, 600.0f);
+        FloatHookControl("2x Score Time", "##doublescoretime", g_DoubleScoreTime, 1.0f, 600.0f);
+        FloatHookControl("Jetpack Speed", "##jetpackspeed", g_JetpackSpeed, 1.0f, 300.0f);
     }
     ImGui::Separator();
     if (ImGui::CollapsingHeader("Game Flow", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -754,7 +790,20 @@ void* hack_thread(void*) {
         InstallValueHook(g_WalletCoins, 0x3DF9CAC, reinterpret_cast<void*>(HookWalletCurrency));
         g_WalletKeys.available = g_WalletCoins.available;
         InstallValueHook(g_ScoreMultiplier, 0x1FBC188, reinterpret_cast<void*>(HookScoreMultiplier));
+        // Resolve metadata APIs only if exported by the loaded target. The
+        // general power control remains available when these are absent.
+        void* il2cpp = dlopen("libil2cpp.so", RTLD_NOW | RTLD_NOLOAD);
+        if (il2cpp) {
+            g_ObjectGetClass = reinterpret_cast<ObjectGetClass>(dlsym(il2cpp, "il2cpp_object_get_class"));
+            g_ClassGetName = reinterpret_cast<ClassGetText>(dlsym(il2cpp, "il2cpp_class_get_name"));
+            g_ClassGetNamespace = reinterpret_cast<ClassGetText>(dlsym(il2cpp, "il2cpp_class_get_namespace"));
+            dlclose(il2cpp);
+        }
         InstallValueHook(g_PowerDuration, 0x1F346BC, reinterpret_cast<void*>(HookPowerDuration));
+        const bool canIdentifyPower = g_PowerDuration.available && g_ObjectGetClass && g_ClassGetName && g_ClassGetNamespace;
+        g_MagnetTime.available = g_JetpackTime.available = g_SneakerTime.available = canIdentifyPower;
+        g_BoardTime.available = g_ScoreBoostTime.available = g_DoubleScoreTime.available = canIdentifyPower;
+        InstallValueHook(g_JetpackSpeed, 0x1F4D418, reinterpret_cast<void*>(HookJetpackSpeed));
         InstallValueHook(g_Distance, 0x1FBD394, reinterpret_cast<void*>(HookDistance));
         InstallValueHook(g_Fov, 0x1F5F940, reinterpret_cast<void*>(HookFov));
         InstallValueHook(g_CharacterCheck, 0x23B6518, reinterpret_cast<void*>(HookCharacterCheck));

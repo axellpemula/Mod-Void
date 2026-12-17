@@ -14,6 +14,8 @@ class DumpTargetsTest(unittest.TestCase):
 
     def test_targets(self):
         targets = [
+            ('PowerConfig', 'public float GetDuration(int level)', '1F346BC'),
+            ('JetpackPowerEffect', 'private float get_FlightSpeed()', '1F4D418'),
             ('CharactersManager', 'public bool IsAvailable(string characterId, string skinId)', '23B6518'),
             ('BoardsManager', 'public bool IsAvailable(string boardId, string upgrade)', '2396040'),
             ('FeatureUnlockManager', 'public bool IsFeatureUnlocked(FeatureKind featureKind)', '235010C'),
@@ -43,6 +45,15 @@ class DumpTargetsTest(unittest.TestCase):
         text = '\n'.join(self.lines)
         self.assertRegex(text, r'public enum ChangeMode // TypeDefIndex: 5369[\s\S]{0,220}public const ChangeMode Change = 0;')
         self.assertRegex(text, r'public enum TimeScaleKey // TypeDefIndex: 4195[\s\S]{0,400}public const TimeScaleKey Debug = 4;')
+
+    def test_power_config_routing(self):
+        text = '\n'.join(self.lines)
+        for name in ('PowerConfigMagnet', 'PowerConfigJetpack', 'PowerConfigSuperSneaker',
+                     'PowerConfigDefaultBoard', 'PowerConfigScoreBooster', 'PowerConfigDoubleScore'):
+            with self.subTest(config=name):
+                self.assertRegex(text, r'public class ' + name + r' : PowerConfig\b')
+                self.assertIn('"' + name + '"', self.native)
+        self.assertIn('"SYBO.RunnerCore.Powers"', self.native)
 
     def test_requested_menu_text(self):
         for removed in ('RVA hanya untuk build', 'Viewport:', 'Override getter saat run'):
