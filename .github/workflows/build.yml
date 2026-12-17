@@ -68,7 +68,14 @@ jobs:
             java -version
             gradle wrapper --gradle-version 5.4.1
             chmod +x gradlew
-            ./gradlew --no-daemon assembleDebug
+            # AGP 3.5 expects legacy GNU strip toolchains removed in NDK 25.
+            # Android.mk already links with --strip-all; do not strip twice.
+            cat > "$RUNNER_TEMP/ndk25-packaging.gradle" <<'GRADLE'
+          gradle.projectsEvaluated {
+              rootProject.project(':app').android.packagingOptions.doNotStrip '**/*.so'
+          }
+          GRADLE
+            ./gradlew --no-daemon -I "$RUNNER_TEMP/ndk25-packaging.gradle" assembleDebug
           } 2>&1 | tee "$RUNNER_TEMP/build.log"
       - name: Report build errors
         if: failure()
