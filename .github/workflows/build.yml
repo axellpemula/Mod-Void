@@ -16,14 +16,14 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      # Current Android command-line tools need a recent Java runtime.
+      # Recent Android command-line tools require Java 17.
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '5.4.1'
+          gradle-version: '7.6'
       - uses: android-actions/setup-android@v3
         with:
           accept-android-sdk-licenses: false
@@ -31,30 +31,23 @@ jobs:
       - name: Install Android SDK and NDK
         run: |
           printf 'y\n%.0s' {1..100} | sdkmanager --licenses > /dev/null
-          sdkmanager 'platforms;android-29' 'build-tools;29.0.3' 'ndk;25.2.9519653'
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/25.2.9519653" >> "$GITHUB_ENV"
+          sdkmanager 'platforms;android-29' 'platforms;android-33' 'build-tools;29.0.3' 'ndk;25.2.9519653'
       - name: Diagnostics
         run: |
           java -version
           sdkmanager --list_installed
           ls app/src/main/jni
-      # AGP 3.5.4 requires Gradle 5.4.1 and is run with JDK 8.
+      # AGP 7.4.2 and Gradle 7.6 run on JDK 11.
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '8'
+          java-version: '11'
       - name: Generate wrapper and build
         shell: bash
         run: |
           set -o pipefail
-          # A tracked prebuilt has the same name as ndkBuild's output. Keep it
-          # tracked, but temporarily remove it from the packaging inputs so the
-          # APK contains the library just compiled from this checkout.
-          prebuilt=app/src/main/jniLibs/arm64-v8a/libnative_imgui.so
-          mv "$prebuilt" "$RUNNER_TEMP/libnative_imgui.prebuilt.so"
           report_failure() {
             status=$?
-            mv "$RUNNER_TEMP/libnative_imgui.prebuilt.so" "$prebuilt"
             if [ "$status" -ne 0 ] && [ -f "$RUNNER_TEMP/build.log" ]; then
               msg=$(tail -c 3000 "$RUNNER_TEMP/build.log")
               msg=${msg//%/%25}
@@ -66,25 +59,10 @@ jobs:
           trap report_failure EXIT
           {
             java -version
-            gradle wrapper --gradle-version 5.4.1
+            gradle wrapper --gradle-version 7.6
             chmod +x gradlew
-            # AGP 3.5 expects legacy GNU strip toolchains removed in NDK 25.
-            # Android.mk already links with --strip-all; do not strip twice.
-            cat > "$RUNNER_TEMP/ndk25-packaging.gradle" <<'GRADLE'
-          gradle.projectsEvaluated {
-              rootProject.project(':app').android.packagingOptions.doNotStrip '**/*.so'
-          }
-          GRADLE
-            ./gradlew --no-daemon -I "$RUNNER_TEMP/ndk25-packaging.gradle" assembleDebug
+            ./gradlew --no-daemon assembleDebug
           } 2>&1 | tee "$RUNNER_TEMP/build.log"
-      - name: Report build errors
-        if: failure()
-        run: |
-          if [ -f "$RUNNER_TEMP/build.log" ]; then
-            grep -iE 'error:|what went wrong|execution failed|failed to|could not|exception|build failed' "$RUNNER_TEMP/build.log" | grep -v 'NumberFormatException' | tail -30 | while IFS= read -r line; do
-              echo "::error::$line"
-            done
-          fi
       - uses: actions/upload-artifact@v4
         with:
           name: Mod-Void-debug-${{ github.run_number }}
