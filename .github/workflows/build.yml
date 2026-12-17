@@ -25,9 +25,12 @@ jobs:
         with:
           gradle-version: '5.4.1'
       - uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: false
+          packages: ''
       - name: Install Android SDK and NDK
         run: |
-          yes | sdkmanager --licenses > /dev/null
+          printf 'y\n%.0s' {1..100} | sdkmanager --licenses > /dev/null
           sdkmanager 'platforms;android-29' 'build-tools;29.0.3' 'ndk;25.2.9519653'
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/25.2.9519653" >> "$GITHUB_ENV"
       - name: Diagnostics
