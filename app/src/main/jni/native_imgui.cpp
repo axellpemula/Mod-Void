@@ -77,7 +77,7 @@ ValueHook<float> g_PowerDuration(120.0f), g_Fov(75.0f), g_Distance(1000.0f);
 ValueHook<int> g_RunCoins(9999), g_RunKeys(99), g_ScoreMultiplier(50);
 ValueHook<int> g_WalletCoins(9999), g_WalletKeys(99);
 ValueHook<bool> g_CharacterCheck(true), g_BoardCheck(true), g_FeatureCheck(true);
-ValueHook<bool> g_FreeRevive(true);
+ValueHook<bool> g_FreeRevive(true), g_SkipInterstitial(true);
 ValueHook<int> g_MissionBoost(10);
 ValueHook<float> g_TimeScale(0.5f);
 using GetTimeScale = float (*)(int, const void*);
@@ -190,6 +190,15 @@ void HookMissionProgress(void* instance, void* objective, int mode, int value, c
         value = value > INT_MAX / multiplier ? INT_MAX : value * multiplier;
     }
     original(instance, objective, mode, value, method);
+}
+
+// Skip the placement check for interstitials only, not rewarded ads.
+bool HookInterstitialCheck(void* instance, void* placement, const void* method) {
+    using Original = bool (*)(void*, void*, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_SkipInterstitial));
+    if (!original) return false;
+    if (instance && placement && g_SkipInterstitial.enabled.load(std::memory_order_relaxed)) return false;
+    return original(instance, placement, method);
 }
 
 // Apply the game's Debug key from its own update thread. Other time-scale keys,
@@ -414,6 +423,7 @@ void RenderUI() {
     ImGui::Separator();
     if (ImGui::CollapsingHeader("Misc", ImGuiTreeNodeFlags_DefaultOpen)) {
         FloatHookControl("FOV", "##fov", g_Fov, 30.0f, 130.0f);
+        BoolHookControl("Skip Interstitial", g_SkipInterstitial);
     }
     ImGui::End();
 }
@@ -752,6 +762,7 @@ void* hack_thread(void*) {
         InstallValueHook(g_FeatureCheck, 0x235010C, reinterpret_cast<void*>(HookFeatureCheck));
         InstallValueHook(g_FreeRevive, 0x22C0840, reinterpret_cast<void*>(HookReviveCost));
         InstallValueHook(g_MissionBoost, 0x246D408, reinterpret_cast<void*>(HookMissionProgress));
+        InstallValueHook(g_SkipInterstitial, 0x23814E4, reinterpret_cast<void*>(HookInterstitialCheck));
         const uintptr_t getScale = getAbsoluteAddress("libil2cpp.so", 0x22D8628);
         const uintptr_t changeScale = getAbsoluteAddress("libil2cpp.so", 0x22D82B4);
         if (IsExecutableTarget(getScale, 4) && IsExecutableTarget(changeScale, 4)) {
