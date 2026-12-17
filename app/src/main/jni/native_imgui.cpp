@@ -73,7 +73,7 @@ template <typename T> struct ValueHook {
 };
 ValueHook<float> g_Speed(2.0f), g_Gravity(-10.0f), g_JumpHeight(10.0f);
 ValueHook<float> g_LaneDuration(0.1f), g_AirJumpHeight(10.0f), g_DiveSpeed(20.0f), g_RollDuration(0.5f);
-ValueHook<float> g_PowerDuration(120.0f), g_Fov(75.0f), g_Distance(1000.0f);
+ValueHook<float> g_PowerDuration(120.0f), g_Distance(1000.0f);
 ValueHook<float> g_MagnetTime(120.0f), g_JetpackTime(120.0f), g_SneakerTime(120.0f);
 ValueHook<float> g_BoardTime(120.0f), g_ScoreBoostTime(120.0f), g_DoubleScoreTime(120.0f);
 ValueHook<float> g_JetpackSpeed(100.0f);
@@ -87,7 +87,7 @@ ValueHook<int> g_WalletCoins(9999), g_WalletKeys(99);
 ValueHook<bool> g_FreeCurrencyPurchase(true);
 using CloneCurrency = void* (*)(void*, const void*);
 CloneCurrency g_CloneCurrency = nullptr;
-ValueHook<bool> g_FreeRevive(true), g_SkipInterstitial(true), g_AutoRevive(true);
+ValueHook<bool> g_FreeRevive(true), g_SkipInterstitial(true), g_InterstitialHelper(true), g_AutoRevive(true);
 using ReviveWithKeys = void (*)(void*, const void*);
 ReviveWithKeys g_ReviveWithKeys = nullptr;
 ValueHook<int> g_MissionBoost(10);
@@ -131,7 +131,6 @@ VALUE_CALLBACK(HookRollDuration, float, g_RollDuration)
 VALUE_CALLBACK(HookRunCoins, int, g_RunCoins)
 VALUE_CALLBACK(HookRunKeys, int, g_RunKeys)
 VALUE_CALLBACK(HookScoreMultiplier, int, g_ScoreMultiplier)
-VALUE_CALLBACK(HookFov, float, g_Fov)
 VALUE_CALLBACK(HookDistance, float, g_Distance)
 VALUE_CALLBACK(HookJetpackSpeed, float, g_JetpackSpeed)
 #undef VALUE_CALLBACK
@@ -238,6 +237,15 @@ bool HookInterstitialCheck(void* instance, void* placement, const void* method) 
     if (!original) return false;
     if (instance && placement && g_SkipInterstitial.enabled.load(std::memory_order_relaxed)) return false;
     return original(instance, placement, method);
+}
+
+// Also suppress the higher-level interstitial helper, leaving rewarded ads alone.
+bool HookTryShowInterstitial(void* instance, int location, const void* method) {
+    using Original = bool (*)(void*, int, const void*);
+    auto original = reinterpret_cast<Original>(GetHookOriginal(g_InterstitialHelper));
+    if (!original) return false;
+    if (instance && g_SkipInterstitial.enabled.load(std::memory_order_relaxed)) return false;
+    return original(instance, location, method);
 }
 
 // Apply the game's Debug key from its own update thread. Other time-scale keys,
@@ -467,7 +475,6 @@ void RenderUI() {
     }
     ImGui::Separator();
     if (ImGui::CollapsingHeader("Misc", ImGuiTreeNodeFlags_DefaultOpen)) {
-        FloatHookControl("FOV", "##fov", g_Fov, 30.0f, 130.0f);
         BoolHookControl("Skip Interstitial", g_SkipInterstitial);
     }
     ImGui::End();
@@ -814,7 +821,6 @@ void* hack_thread(void*) {
         g_BoardTime.available = g_ScoreBoostTime.available = g_DoubleScoreTime.available = canIdentifyPower;
         InstallValueHook(g_JetpackSpeed, 0x1F4D418, reinterpret_cast<void*>(HookJetpackSpeed));
         InstallValueHook(g_Distance, 0x1FBD394, reinterpret_cast<void*>(HookDistance));
-        InstallValueHook(g_Fov, 0x1F5F940, reinterpret_cast<void*>(HookFov));
         // Currency.Clone is a managed allocation; resolve it before exposing the control.
         const uintptr_t cloneCurrency = getAbsoluteAddress("libil2cpp.so", 0x3D9A550);
         if (IsExecutableTarget(cloneCurrency, 4)) {
@@ -829,6 +835,8 @@ void* hack_thread(void*) {
         }
         InstallValueHook(g_MissionBoost, 0x246D408, reinterpret_cast<void*>(HookMissionProgress));
         InstallValueHook(g_SkipInterstitial, 0x23814E4, reinterpret_cast<void*>(HookInterstitialCheck));
+        InstallValueHook(g_InterstitialHelper, 0x1FDC15C, reinterpret_cast<void*>(HookTryShowInterstitial));
+        g_SkipInterstitial.available = g_SkipInterstitial.available || g_InterstitialHelper.available;
         const uintptr_t getScale = getAbsoluteAddress("libil2cpp.so", 0x22D8628);
         const uintptr_t changeScale = getAbsoluteAddress("libil2cpp.so", 0x22D82B4);
         if (IsExecutableTarget(getScale, 4) && IsExecutableTarget(changeScale, 4)) {

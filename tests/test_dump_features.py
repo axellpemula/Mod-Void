@@ -20,6 +20,7 @@ class DumpTargetsTest(unittest.TestCase):
             ('Currency', 'public Currency Clone()', '3D9A550'),
             ('PowerConfig', 'public float GetDuration(int level)', '1F346BC'),
             ('JetpackPowerEffect', 'private float get_FlightSpeed()', '1F4D418'),
+            ('InterstitialsHelper', 'public bool TryShowInterstitial(InterstitialLocation location)', '1FDC15C'),
             ('AdPlacementsManager', 'public bool ShouldShowInterstitial(string placementId)', '23814E4'),
             ('MainReviveSystem', 'public int GetReviveCost(float runTime)', '22C0840'),
             ('RunReviveScreen', 'protected override void OnPrepare()', '217F118'),
@@ -112,6 +113,40 @@ int main() {
             source.write_text(harness, encoding='utf-8')
             subprocess.run(['g++', '-std=c++17', str(source), '-o', str(executable)], check=True)
             subprocess.run([str(executable)], check=True)
+
+    def test_interstitial_helper_toggle(self):
+        match = re.search(r'bool HookTryShowInterstitial\([^\n]*\) \{[\s\S]*?\n\}', self.native)
+        self.assertIsNotNone(match)
+        harness = r"""
+#include <atomic>
+#include <cassert>
+template <typename T> struct ValueHook { std::atomic<bool> enabled{false}; void* original = nullptr; };
+ValueHook<bool> g_SkipInterstitial, g_InterstitialHelper;
+template <typename T> void* GetHookOriginal(ValueHook<T>& h) { return h.original; }
+int calls = 0;
+bool original(void*, int location, const void*) { ++calls; return location == 3; }
+""" + match.group(0) + r"""
+int main() {
+    void* p = reinterpret_cast<void*>(1);
+    g_InterstitialHelper.original = reinterpret_cast<void*>(original);
+    assert(HookTryShowInterstitial(p, 3, nullptr) && calls == 1);
+    g_SkipInterstitial.enabled = true;
+    assert(!HookTryShowInterstitial(p, 3, nullptr) && calls == 1);
+    assert(HookTryShowInterstitial(nullptr, 3, nullptr) && calls == 2);
+    g_SkipInterstitial.enabled = false;
+    assert(HookTryShowInterstitial(p, 3, nullptr) && calls == 3);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            source = pathlib.Path(tmp) / 'interstitial.cpp'
+            executable = pathlib.Path(tmp) / 'interstitial-test'
+            source.write_text(harness, encoding='utf-8')
+            subprocess.run(['g++', '-std=c++17', str(source), '-o', str(executable)], check=True)
+            subprocess.run([str(executable)], check=True)
+
+    def test_fov_unsafe_hook_disabled(self):
+        self.assertNotIn('InstallValueHook(g_Fov', self.native)
+        self.assertNotIn('FloatHookControl("FOV"', self.native)
 
     def test_progress_and_time_enums(self):
         text = '\n'.join(self.lines)

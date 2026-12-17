@@ -24,7 +24,7 @@
 | Magnet / Jetpack / Sneakers / Board / Score Boost / 2x Score Time | PowerConfig subclasses | public float GetDuration(int level) | 0x1F346BC | hook / bypass, identifikasi kelas melalui API IL2CPP | 6666 |
 | Jetpack Speed | JetpackPowerEffect | private float get_FlightSpeed() | 0x1F4D418 | hook / bypass | 42005 |
 | Run Distance (Read) | RunSessionData | public float get_Distance() | 0x1FBD394 | hook / bypass | 58928 |
-| FOV | CameraConfig | public float get_FieldOfView() | 0x1F5F940 | hook / bypass | 44943 |
+| FOV (dinonaktifkan) | CameraConfig | public float get_FieldOfView() | 0x1F5F940 | hook dihapus; entry berikutnya +8 byte | 44943 |
 | Character Check | CharactersManager | public bool IsAvailable(string characterId, string skinId) | 0x23B6518 | hook / bypass | 187636 |
 | Board Check | BoardsManager | public bool IsAvailable(string boardId, string upgrade) | 0x2396040 | hook / bypass | 185664 |
 | Feature Check | FeatureUnlockManager | public bool IsFeatureUnlocked(FeatureKind featureKind) | 0x235010C | hook / bypass | 178104 |
@@ -72,3 +72,11 @@ Tidak ada bukti dari dump bahwa memanggil `UpdateMovementAbilities()` berulang a
 ### Percobaan Free Coin/Key Purchase
 
 Kontrol tiga check lama dihapus beserta instalasi hook-nya; belum ada pengganti unlock fitur berbasis persyaratan. `Free Coin/Key Purchase` memakai `ShopManager.PurchaseWithCurrency(ProductData, Currency)` RVA `0x250B69C` dan `Currency.Clone()` RVA `0x3D9A550`. Bila aktif, biaya tipe Coins (1) atau Keys (2) disalin, lalu `Currency.Value` offset objek `0x14` pada salinan dijadikan nol untuk panggilan tersebut. Biaya asli tidak diubah. IAP (10), ads (13), dan mata uang lainnya diteruskan tanpa perubahan; OFF meneruskan biaya asli. Ini berlaku untuk seluruh produk yang melalui jalur tersebut, tidak khusus karakter/board. Game masih mungkin memeriksa biaya sebelum sampai ke hook, memakai jalur lain, mengabaikan nilai salinan, atau menolak biaya nol. UI harga tidak diubah, dan jika clone gagal metode asli menerima biaya normal. **Jangan menganggap transaksi gratis; saldo dapat terpotong.** Pembelian yang berhasil dapat tersimpan permanen/cloud, sekalipun toggle dimatikan. Dump tidak memverifikasi perilaku kode mesin, penggunaan clone oleh game, atau outcome. Harness lokal hanya menguji routing pada mock; pengujian perangkat diperlukan pada akun uji, dengan saldo dan harga dicatat sebelum/sesudah. Jangan gunakan untuk IAP.
+
+### Audit lanjutan: interstitial dan FOV
+
+`Skip Interstitial` sekarang juga menahan `InterstitialsHelper.TryShowInterstitial(InterstitialLocation)` RVA `0x1FDC15C`, selain `AdPlacementsManager.ShouldShowInterstitial`. OFF meneruskan panggilan asli. Ini hanya menargetkan interstitial dan tidak menjamin semua jalur iklan tercakup; rewarded ads tetap tidak dipalsukan. Harness menguji forwarding ON/OFF, bukan game.
+
+Audit engine menunjukkan ia memilih cabang dekat 4 byte jika alokasi dekat berhasil, namun dapat jatuh kembali ke patch absolut 16/20 byte; metode FOV berikutnya hanya berjarak 8 byte. Engine menolak beberapa prolog pendek, tetapi tanpa binary target keamanan boundary tidak terverifikasi. Demi menghindari potensi penimpaan method tetangga saat startup, hook dan kontrol FOV lama dinonaktifkan, bukan diklaim sudah diperbaiki. Metode yang lain juga membutuhkan audit binary.
+
+Belum ada implementasi menyeluruh untuk refresh real-time state yang disalin, saldo tersimpan, unlock persyaratan, menyelesaikan semua misi atau grant kosmetik massal. Dump menyatakan signature tetapi tidak menjelaskan validasi, lifecycle, transaksi atau efek cloud. Pembelian IAP dan hasil rewarded ads tidak dipalsukan. Tidak ada uji perangkat untuk perubahan ini.
