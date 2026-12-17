@@ -1,0 +1,35 @@
+name: ndk-build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Android NDK
+        id: setup-ndk
+        uses: nttld/setup-ndk@v2
+        with:
+          ndk-version: r27c
+          add-to-path: false
+
+      - name: Build libnative_imgui.so (arm64-v8a)
+        env:
+          NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          "$NDK_ROOT/ndk-build" \
+            NDK_PROJECT_PATH=app/src/main \
+            NDK_APPLICATION_MK=app/src/main/jni/Application.mk \
+            APP_BUILD_SCRIPT=app/src/main/jni/Android.mk \
+            -j"$(nproc)"
+
+      - name: Upload .so artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libnative_imgui-arm64-v8a
+          path: app/src/main/libs/arm64-v8a/libnative_imgui.so
+          if-no-files-found: error

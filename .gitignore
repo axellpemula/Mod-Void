@@ -1,0 +1,10 @@
+# Skill repos (aturan kerja, bukan bagian build)
+.skills/
+anti-slop/
+humanizer/
+security-audit-skill/
+ponytail/
+
+# Output ndk-build
+app/src/main/obj/
+app/src/main/libs/

@@ -27,6 +27,12 @@
 #include "Includes/Macros.h"
 #include "KittyMemory/KittyMemory.h"
 #include "KittyMemory/MemoryPatch.h"
+#include "Includes/Il2CppBridge.h"
+#include "config/config.h"
+#include "features/ModState.h"
+#include "features/apply.h"
+#include "ui/UiState.h"
+#include "ui/menu.h"
 
 namespace {
 
@@ -50,17 +56,7 @@ std::atomic<bool> g_StopHackThread(false);
 // Sample UI state
 bool g_ShowDemoWindow = false;
 ImVec4 g_ClearColor = ImVec4(0.10f, 0.12f, 0.16f, 1.00f);
-char g_TextBuffer[256] = "Void Mod";
 
-
-// Subway Surfers
-//public int get_JumpLimit(); // 0x1F30D2C
-struct My_Patches {
-    MemoryPatch JumpLimit;   // CharacterMotorAbilities.get_JumpLimit()
-    } hexPatches;
-    
-bool isJumpLimit = false;
-    
 /*    
 // Offset (RVA): 0xCB77D8 | Absolute: 0x737c1067d8
 // Mangled:     _ZN12UserSettings21getSoftCurrencyAmountEv
@@ -103,69 +99,20 @@ double GetMonotonicTimeSeconds() {
 
 
 void RenderUI() {
-    ImGuiIO& io = ImGui::GetIO();
-
-    float maxWinW = (g_Width > 0) ? ImMax(160.0f, (float)g_Width - 32.0f) : 320.0f * g_Scale;
-    float maxWinH = (g_Height > 0) ? ImMax(140.0f, (float)g_Height - 48.0f) : 260.0f * g_Scale;
-    ImVec2 defaultPos(16.0f * g_Scale, 32.0f * g_Scale);
-    if (g_Width > 0 && defaultPos.x > (float)g_Width - 160.0f) {
-        defaultPos.x = 16.0f;
-    }
-    if (g_Height > 0 && defaultPos.y > (float)g_Height - 140.0f) {
-        defaultPos.y = 24.0f;
-    }
-    ImGui::SetNextWindowPos(defaultPos, ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(
-            ImVec2(ImMin(320.0f * g_Scale, maxWinW), ImMin(260.0f * g_Scale, maxWinH)),
-            ImGuiCond_FirstUseEver);
-
-    ImGui::Begin("Void Mod"); // Here you can add your Name
-
-    if (g_ClampWindowNextFrame && g_Width > 0 && g_Height > 0) {
-        g_ClampWindowNextFrame = false;
-        ImVec2 pos = ImGui::GetWindowPos();
-        ImVec2 size = ImGui::GetWindowSize();
-        float clampedW = ImMin(size.x, ImMax(160.0f, (float)g_Width - 16.0f));
-        float clampedH = ImMin(size.y, ImMax(140.0f, (float)g_Height - 16.0f));
-        if (clampedW != size.x || clampedH != size.y) {
-            ImGui::SetWindowSize(ImVec2(clampedW, clampedH));
-            size = ImVec2(clampedW, clampedH);
-        }
-        float minVisible = ImMin(48.0f * g_Scale, ImMin(size.x, size.y));
-        float clampedX = ImClamp(pos.x, -size.x + minVisible, (float)g_Width - minVisible);
-        float clampedY = ImClamp(pos.y, 0.0f, (float)g_Height - minVisible);
-        if (clampedX != pos.x || clampedY != pos.y) {
-            ImGui::SetWindowPos(ImVec2(clampedX, clampedY));
-        }
+    // Toggle menu: keybind fisik saja (touch hanya untuk widget di dalam
+    // menu — overlay tidak menangkap touch untuk buka/tutup).
+    int menuKey = ImGuiKey_M;
+    auto it = g_Ui.keybinds.find("menu");
+    if (it != g_Ui.keybinds.end() && it->second != 0) menuKey = it->second;
+    if (ImGui::IsKeyPressed((ImGuiKey)menuKey, false)) {
+        g_Ui.open = !g_Ui.open;
     }
 
-    ImGui::Text("Viewport: %dx%d (scale %.2f)", g_Width, g_Height, g_Scale);
-    float frameMs = (io.Framerate > 0.0f) ? (1000.0f / io.Framerate) : 0.0f;
-    ImGui::Text("Frame: %.2f ms (%.1f FPS)", frameMs, io.Framerate);
-    ImGui::Separator();
+    // Auto-load sekali + autosave + konsumsi wantSave/wantLoad/wantReset.
+    Config::Tick(g_Ui, g_Mod);
 
-   //ImGui::Checkbox("Show ImGui Demo Window", &g_ShowDemoWindow);
-    
-    ImGui::InputText("Text Input", g_TextBuffer, sizeof(g_TextBuffer)); // This is just for checking keyboard 
-
-    ImGui::Separator();
-    // Subway surfers 
-    if (ImGui::Checkbox("Jump Limit 999", &isJumpLimit)) {
-        if (isJumpLimit) {
-           hexPatches.JumpLimit.Modify();
-        } else {
-           hexPatches.JumpLimit.Restore();
-        }
-    }
-        
-                
-   /*
-   ImGui::Checkbox(" Unlimited Soft Currency", &IsSoftCurrencyAmount);     
-   if (IsSoftCurrencyAmount) {
-      ImGui::InputInt("Set Amount", &setCustomAmount);
-   }*/
-            
-    ImGui::End();
+    // Menu utama (header/tab/search/konten/footer/toast/watermark).
+    Ui::DrawMenu(g_Ui);
 
     if (g_ShowDemoWindow) {
         ImGui::ShowDemoWindow(&g_ShowDemoWindow);
@@ -481,11 +428,18 @@ void* hack_thread(void*) {
         return nullptr;
     }
     //Hooks & Patches here
-    hexPatches.JumpLimit = MemoryPatch::createWithHex(getAbsoluteAddress("libil2cpp.so", 0x1F30D2C), "E0 E1 84 52 C0 03 5F D6"); //9999 hex
-   
-   //HOOK_LIB("libAssassin.so", "0xCB77D8", softC, org_soft);
-    
-    
+    // Init bridge + capture manager + freeze hook; lalu loop penerapan fitur.
+    if (Il2Cpp::Init()) {
+        Il2Cpp::InstallManagerCapture();
+        Features::InstallFreezeHooks();
+        while (!g_StopHackThread.load()) {
+            Features::ApplyTick();
+            usleep(100 * 1000); // 100ms
+        }
+    } else {
+        LOGE("Il2Cpp::Init gagal - fitur tidak aktif");
+    }
+
     LOGI("arm64");
 #endif
     return nullptr;

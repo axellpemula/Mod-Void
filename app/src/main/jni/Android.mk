@@ -13,6 +13,15 @@ LOCAL_CPPFLAGS := -std=c++17 -Wall -fvisibility=hidden -fvisibility-inlines-hidd
 
 LOCAL_SRC_FILES := \
     native_imgui.cpp \
+    ui/widgets.cpp \
+    ui/menu.cpp \
+    features/player.cpp \
+    features/vehicle.cpp \
+    features/economy.cpp \
+    features/world.cpp \
+    features/visual.cpp \
+    features/apply.cpp \
+    config/config.cpp \
     CustomHook/CustomHook.cpp \
     KittyMemory/KittyMemory.cpp \
     KittyMemory/KittyUtils.cpp \
