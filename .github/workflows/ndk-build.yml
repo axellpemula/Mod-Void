@@ -68,23 +68,32 @@ jobs:
           fi
           unzip -l /tmp/game.apk | head -5
 
-      - name: Diagnostics (isi APK ori)
+      - name: Diagnostics (isi APK ori, tampil sebagai annotation)
         run: |
-          echo "== .so dalam APK ori =="
-          unzip -l /tmp/game.apk | grep -E '\.so$' || true
-          echo "== penanda mod lama per dex =="
-          for d in $(unzip -l /tmp/game.apk | grep -oE 'classes[0-9]*\.dex'); do
+          echo "::notice::APK ori: $(unzip -l /tmp/game.apk | grep -cE '\.so$') file .so, dex: $(unzip -l /tmp/game.apk | grep -oE '[^ /]+\.dex' | tr '\n' ' ')"
+          for d in $(unzip -l /tmp/game.apk | grep -oE '[^ /]+\.dex' | sort -u); do
             a=$(unzip -p /tmp/game.apk "$d" | grep -ac 'Lcom/aide/imgui/' || true)
-            b=$(unzip -p /tmp/game.apk "$d" | grep -ac 'ImGuiGLSurfaceView' || true)
-            echo "$d: com.aide.imgui=$a ImGuiGLSurfaceView=$b"
+            if [ "$a" -gt 0 ]; then
+              g=$(unzip -p /tmp/game.apk "$d" | grep -ac 'Lcom/kiloo/' || true)
+              echo "::warning::dex $d memuat kelas mod lama (imgui=$a, kiloo=$g)"
+            else
+              echo "::notice::dex $d bersih"
+            fi
           done
+          unzip -l /tmp/game.apk | grep -E '\.so$' || true
 
       - name: Inject mod (buang mod lama + smali + .so)
         run: |
           java -jar /tmp/apktool.jar d -f -o /tmp/game /tmp/game.apk
+          echo "::notice::folder smali: $(ls -d /tmp/game/smali* | xargs -n1 basename | tr '\n' ' ')"
+          ls -d /tmp/game/unknown 2>/dev/null && ls /tmp/game/unknown || true
           python3 .github/inject.py \
             --game /tmp/game \
+            --apk /tmp/game.apk \
             --so app/src/main/libs/arm64-v8a/libnative_imgui.so
+          LEFT=$(find /tmp/game/smali* -path '*com/aide/imgui*' 2>/dev/null | wc -l)
+          echo "::notice::sisa jejak com.aide.imgui di smali: $LEFT"
+          test "$LEFT" -eq 0
           # Dex overlay: ambil classes*.dex dari app.apk (nama dex template
           # non-standar classes13.dex — apktool tidak mengeluarkannya sebagai
           # smali, jadi dex asli dipakai utuh dan disuntik setelah build).
@@ -106,14 +115,23 @@ jobs:
         run: |
           java -jar /tmp/apktool.jar b /tmp/game -o /tmp/modded.apk
           # HARUS bersih: tidak ada dex game yang masih memuat kelas mod lama.
+          # Dex tanpa kelas game (kiloo=0, bukan classes.dex) = dex mod murni
+          # yang lolos decode → langsung dibuang dari APK hasil build.
           LEAK=0
-          for d in $(unzip -l /tmp/modded.apk | grep -oE 'classes[0-9]*\.dex'); do
+          for d in $(unzip -l /tmp/modded.apk | grep -oE '[^ /]+\.dex' | sort -u); do
             n=$(unzip -p /tmp/modded.apk "$d" | grep -ac 'Lcom/aide/imgui/' || true)
-            echo "modded $d marker=$n"
-            if [ "$n" -gt 0 ]; then LEAK=1; fi
+            if [ "$n" -gt 0 ]; then
+              g=$(unzip -p /tmp/modded.apk "$d" | grep -ac 'Lcom/kiloo/' || true)
+              if [ "$g" -eq 0 ] && [ "$d" != "classes.dex" ]; then
+                echo "::warning::membuang dex mod murni: $d (imgui=$n)"
+                zip -q -d /tmp/modded.apk "$d"
+              else
+                echo "::error::LEAK dex=$d imgui=$n kiloo=$g (tercampur kelas game — perlu pembedahan)"
+                LEAK=1
+              fi
+            fi
           done
           if [ "$LEAK" -ne 0 ]; then
-            echo "::error::dex game masih memuat kelas com.aide.imgui setelah rebuild"
             exit 1
           fi
           # Suntik dex overlay sebagai classesN.dex berikutnya (multidex

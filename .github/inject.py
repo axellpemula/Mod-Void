@@ -28,6 +28,7 @@ import re
 import shutil
 import sys
 import xml.etree.ElementTree as ET
+import zipfile
 
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 ANDROID_URI = "http://schemas.android.com/apk/res/android"
@@ -201,9 +202,47 @@ def find_launcher(root) -> str | None:
     return None
 
 
+def strip_undecoded_mod_dex(game: str, apk_path: str) -> None:
+    """Hapus dex mod yang TIDAK didecode apktool (tidak punya folder smali*).
+
+    Dex non-standar (mis. classes13.dex buatan AIDE) tidak menjadi smali dan
+    apktool membawanya lagi saat rebuild — kalau berisi kelas mod, buang
+    salinannya dari hasil decode agar tidak ikut terpasang.
+    """
+    with zipfile.ZipFile(apk_path) as z:
+        dex_names = [n for n in z.namelist() if n.endswith(".dex")]
+        for dn in dex_names:
+            base = os.path.basename(dn)
+            m = re.fullmatch(r"classes(\d+)\.dex", base)
+            if base == "classes.dex":
+                smali_dir = os.path.join(game, "smali")
+            elif m and int(m.group(1)) >= 2:
+                smali_dir = os.path.join(game, f"smali_classes{m.group(1)}")
+            else:
+                smali_dir = None
+            if smali_dir is not None and os.path.isdir(smali_dir):
+                continue  # didecode → folder smali sudah dibersihkan di atas
+            data = z.read(dn)
+            if b"Lcom/aide/imgui/" not in data:
+                log(f"dex tak-didecode tanpa kelas mod: {dn}")
+                continue
+            copies = [p for p in glob.glob(os.path.join(game, "**", base),
+                                           recursive=True)
+                      if os.path.isfile(p)]
+            for p in copies:
+                os.remove(p)
+                log(f"dex mod tak-didecode dibuang: {p} (dari {dn}, "
+                    f"{len(data)} byte)")
+            if not copies:
+                log(f"CATATAN: {dn} berisi kelas mod tapi tidak ada salinan "
+                    "di hasil decode (kemungkinan apktool tidak membawanya "
+                    "saat rebuild — cek langkah verifikasi)")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--game", required=True)
+    ap.add_argument("--apk", required=True, help="APK asli sebelum decode")
     ap.add_argument("--so", required=True)
     a = ap.parse_args()
 
@@ -219,6 +258,7 @@ def main() -> None:
     strip_load_calls(a.game, deleted)
     strip_mod_references(a.game)
     remove_old_overlay_dirs(a.game)
+    strip_undecoded_mod_dex(a.game, a.apk)
     root, pkg = strip_manifest(a.game)
 
     # 7. Activity LAUNCHER (setelah manifest dibersihkan).
