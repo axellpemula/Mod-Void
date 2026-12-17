@@ -1,32 +1,20 @@
 #include <jni.h>
-#include <dlfcn.h>
-#include <errno.h>
-#include <float.h>
 #include <pthread.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 
-#include <algorithm>
 #include <atomic>
-#include <deque>
 #include <string>
-#include <vector>
 
-#include <android/keycodes.h>
 #include <android/log.h>
 #include <GLES3/gl3.h>
 
 #include "imgui.h"
-#include "imgui_internal.h"
 #include "imgui_impl_opengl3.h"
 
 #include "Includes/InputBridge.h"
 #include "Includes/Macros.h"
-#include "KittyMemory/KittyMemory.h"
-#include "KittyMemory/MemoryPatch.h"
 #include "Includes/Il2CppBridge.h"
 #include "config/config.h"
 #include "features/ModState.h"
@@ -53,26 +41,8 @@ char g_IniPath[512] = {0};
 
 std::atomic<bool> g_StopHackThread(false);
 
-// Sample UI state
-bool g_ShowDemoWindow = false;
+// Warna clear surface renderer (transparan bila overlay).
 ImVec4 g_ClearColor = ImVec4(0.10f, 0.12f, 0.16f, 1.00f);
-
-/*    
-// Offset (RVA): 0xCB77D8 | Absolute: 0x737c1067d8
-// Mangled:     _ZN12UserSettings21getSoftCurrencyAmountEv
-UserSettings::getSoftCurrencyAmount();
-
-
-bool IsSoftCurrencyAmount = false;
-int setCustomAmount =9999;
-int (*org_soft)(void *instance);
-int softC(void *instance) {
-    if (instance != NULL && IsSoftCurrencyAmount) {
-        return setCustomAmount;
-    }
-    return org_soft(instance);
-}
-*/
 
 
 void DestroyImGuiLocked() {
@@ -113,10 +83,6 @@ void RenderUI() {
 
     // Menu utama (header/tab/search/konten/footer/toast/watermark).
     Ui::DrawMenu(g_Ui);
-
-    if (g_ShowDemoWindow) {
-        ImGui::ShowDemoWindow(&g_ShowDemoWindow);
-    }
 }
 
 

@@ -11,3 +11,4 @@ app/src/main/libs/
 
 # Python
 __pycache__/
+app/src/main/jniLibs/
