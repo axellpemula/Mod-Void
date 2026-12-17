@@ -47,7 +47,17 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          trap 'status=$?; if [ "$status" -ne 0 ] && [ -f "$RUNNER_TEMP/build.log" ]; then msg=$(tail -c 12000 "$RUNNER_TEMP/build.log"); msg=${msg//%/%25}; msg=${msg//$'\n'/%0A}; msg=${msg//$'\r'/%0D}; echo "::error::$msg"; fi' EXIT
+          report_failure() {
+            status=$?
+            if [ "$status" -ne 0 ] && [ -f "$RUNNER_TEMP/build.log" ]; then
+              msg=$(tail -c 12000 "$RUNNER_TEMP/build.log")
+              msg=${msg//%/%25}
+              msg=${msg//$'\n'/%0A}
+              msg=${msg//$'\r'/%0D}
+              echo "::error::$msg"
+            fi
+          }
+          trap report_failure EXIT
           {
             java -version
             gradle wrapper --gradle-version 5.4.1
