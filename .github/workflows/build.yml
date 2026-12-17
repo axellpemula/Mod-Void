@@ -47,8 +47,14 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          # A tracked prebuilt has the same name as ndkBuild's output. Keep it
+          # tracked, but temporarily remove it from the packaging inputs so the
+          # APK contains the library just compiled from this checkout.
+          prebuilt=app/src/main/jniLibs/arm64-v8a/libnative_imgui.so
+          mv "$prebuilt" "$RUNNER_TEMP/libnative_imgui.prebuilt.so"
           report_failure() {
             status=$?
+            mv "$RUNNER_TEMP/libnative_imgui.prebuilt.so" "$prebuilt"
             if [ "$status" -ne 0 ] && [ -f "$RUNNER_TEMP/build.log" ]; then
               msg=$(tail -c 3000 "$RUNNER_TEMP/build.log")
               msg=${msg//%/%25}
