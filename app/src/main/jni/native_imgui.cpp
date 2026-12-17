@@ -47,36 +47,142 @@ char g_IniPath[512] = {0};
 
 std::atomic<bool> g_StopHackThread(false);
 
-// Sample UI state
-bool g_ShowDemoWindow = false;
-ImVec4 g_ClearColor = ImVec4(0.10f, 0.12f, 0.16f, 1.00f);
-char g_TextBuffer[256] = "Void Mod";
-
-
-// Subway Surfers
-//public int get_JumpLimit(); // 0x1F30D2C
+// Patch state is accessed under g_ContextMutex by the render and setup threads.
+ImVec4 g_ClearColor = ImVec4(0.94f, 0.94f, 0.94f, 1.00f);
 struct My_Patches {
-    MemoryPatch JumpLimit;   // CharacterMotorAbilities.get_JumpLimit()
-    } hexPatches;
-    
+    MemoryPatch JumpLimit;
+    MemoryPatch NoLowerCollision;
+    MemoryPatch NoCornerCollision;
+} hexPatches;
 bool isJumpLimit = false;
-    
-/*    
-// Offset (RVA): 0xCB77D8 | Absolute: 0x737c1067d8
-// Mangled:     _ZN12UserSettings21getSoftCurrencyAmountEv
-UserSettings::getSoftCurrencyAmount();
+bool isNoLowerCollision = false;
+bool isNoCornerCollision = false;
+bool g_PatchesReady = false;
 
+// Hook callbacks can run on game threads while the render thread edits controls.
+// CHookFunction publishes its trampoline after redirecting the entry, so a
+// callback arriving during installation waits for this separate mutex.
+pthread_mutex_t g_HookInstallMutex = PTHREAD_MUTEX_INITIALIZER;
+template <typename T> struct ValueHook {
+    std::atomic<void*> original{nullptr};
+    std::atomic<bool> enabled{false};
+    std::atomic<T> value;
+    bool available = false; // protected by g_ContextMutex
+    explicit ValueHook(T initial) : value(initial) {}
+};
+ValueHook<float> g_Speed(2.0f), g_Gravity(-10.0f), g_JumpHeight(10.0f);
+ValueHook<float> g_LaneDuration(0.1f), g_AirJumpHeight(10.0f), g_DiveSpeed(20.0f), g_RollDuration(0.5f);
+ValueHook<int> g_RunCoins(9999), g_RunKeys(99);
 
-bool IsSoftCurrencyAmount = false;
-int setCustomAmount =9999;
-int (*org_soft)(void *instance);
-int softC(void *instance) {
-    if (instance != NULL && IsSoftCurrencyAmount) {
-        return setCustomAmount;
+template <typename T> T CallValueHook(ValueHook<T>& state, void* instance, const void* method) {
+    using Original = T (*)(void*, const void*);
+    void* original = state.original.load(std::memory_order_acquire);
+    if (!original) {
+        pthread_mutex_lock(&g_HookInstallMutex);
+        original = state.original.load(std::memory_order_acquire);
+        pthread_mutex_unlock(&g_HookInstallMutex);
     }
-    return org_soft(instance);
+    if (!original) return T(); // Installation failed; the entry should not redirect here.
+    if (instance && state.enabled.load(std::memory_order_relaxed))
+        return state.value.load(std::memory_order_relaxed);
+    return reinterpret_cast<Original>(original)(instance, method);
 }
-*/
+#define VALUE_CALLBACK(name, type, slot) \
+    type name(void* instance, const void* method) { return CallValueHook(slot, instance, method); }
+VALUE_CALLBACK(HookSpeed, float, g_Speed)
+VALUE_CALLBACK(HookGravity, float, g_Gravity)
+VALUE_CALLBACK(HookJumpHeight, float, g_JumpHeight)
+VALUE_CALLBACK(HookLaneDuration, float, g_LaneDuration)
+VALUE_CALLBACK(HookAirJumpHeight, float, g_AirJumpHeight)
+VALUE_CALLBACK(HookDiveSpeed, float, g_DiveSpeed)
+VALUE_CALLBACK(HookRollDuration, float, g_RollDuration)
+VALUE_CALLBACK(HookRunCoins, int, g_RunCoins)
+VALUE_CALLBACK(HookRunKeys, int, g_RunKeys)
+#undef VALUE_CALLBACK
+
+// Do not read an RVA outside a readable executable libil2cpp mapping. This is
+// not a build-identity check: offsets still require the exact matching game.
+bool IsExecutableTarget(uintptr_t address, size_t size) {
+    if (!address || !size || address > UINTPTR_MAX - size) return false;
+    FILE* maps = fopen("/proc/self/maps", "r");
+    if (!maps) return false;
+    char line[1024];
+    bool found = false;
+    while (fgets(line, sizeof(line), maps)) {
+        unsigned long start, end;
+        char perms[5] = {};
+        if (sscanf(line, "%lx-%lx %4s", &start, &end, perms) == 3 &&
+            perms[0] == 'r' && perms[2] == 'x' && strstr(line, "libil2cpp.so") &&
+            address >= start && address + size <= end) {
+            found = true;
+            break;
+        }
+    }
+    fclose(maps);
+    return found;
+}
+
+MemoryPatch MakePatch(uintptr_t rva, const char* hex) {
+    uintptr_t address = getAbsoluteAddress("libil2cpp.so", rva);
+    if (!IsExecutableTarget(address, 8)) return MemoryPatch();
+    return MemoryPatch::createWithHex(address, hex);
+}
+
+template <typename T> void InstallValueHook(ValueHook<T>& state, uintptr_t rva, void* callback) {
+    uintptr_t address = getAbsoluteAddress("libil2cpp.so", rva);
+    if (!IsExecutableTarget(address, 20)) return;
+    void* original = nullptr;
+    pthread_mutex_lock(&g_HookInstallMutex);
+    int result = hook(reinterpret_cast<void*>(address), callback, &original);
+    if (result == CHOOK_OK && original) {
+        state.original.store(original, std::memory_order_release);
+        state.available = true;
+    } else {
+        LOGE("Hook failed at RVA 0x%lx: %d", (unsigned long)rva, result);
+    }
+    pthread_mutex_unlock(&g_HookInstallMutex);
+}
+
+void FloatHookControl(const char* label, const char* id, ValueHook<float>& state,
+                      float minimum, float maximum) {
+    bool enabled = state.enabled.load(std::memory_order_relaxed);
+    ImGui::BeginDisabled(!state.available);
+    if (ImGui::Checkbox(label, &enabled)) state.enabled.store(enabled, std::memory_order_relaxed);
+    if (enabled) {
+        float value = state.value.load(std::memory_order_relaxed);
+        ImGui::PushItemWidth(180.0f * g_Scale);
+        if (ImGui::SliderFloat(id, &value, minimum, maximum)) state.value.store(value, std::memory_order_relaxed);
+        ImGui::PopItemWidth();
+    }
+    ImGui::EndDisabled();
+}
+
+void IntHookControl(const char* label, const char* id, ValueHook<int>& state) {
+    bool enabled = state.enabled.load(std::memory_order_relaxed);
+    ImGui::BeginDisabled(!state.available);
+    if (ImGui::Checkbox(label, &enabled)) state.enabled.store(enabled, std::memory_order_relaxed);
+    if (enabled) {
+        int value = state.value.load(std::memory_order_relaxed);
+        ImGui::PushItemWidth(180.0f * g_Scale);
+        if (ImGui::InputInt(id, &value)) state.value.store(std::max(0, value), std::memory_order_relaxed);
+        ImGui::PopItemWidth();
+    }
+    ImGui::EndDisabled();
+}
+
+void PatchCheckbox(const char* label, bool* enabled, MemoryPatch& patch) {
+    ImGui::BeginDisabled(!g_PatchesReady || !patch.isValid());
+    if (ImGui::Checkbox(label, enabled)) {
+        if (!(*enabled ? patch.Modify() : patch.Restore())) {
+            *enabled = !*enabled;
+            LOGE("Failed to toggle patch: %s", label);
+        } else {
+            char* begin = reinterpret_cast<char*>(patch.get_TargetAddress());
+            __builtin___clear_cache(begin, begin + patch.get_PatchSize());
+        }
+    }
+    ImGui::EndDisabled();
+}
 
 
 void DestroyImGuiLocked() {
@@ -116,10 +222,10 @@ void RenderUI() {
     }
     ImGui::SetNextWindowPos(defaultPos, ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(
-            ImVec2(ImMin(320.0f * g_Scale, maxWinW), ImMin(260.0f * g_Scale, maxWinH)),
+            ImVec2(ImMin(380.0f * g_Scale, maxWinW), ImMin(420.0f * g_Scale, maxWinH)),
             ImGuiCond_FirstUseEver);
 
-    ImGui::Begin("Void Mod"); // Here you can add your Name
+    ImGui::Begin("Void Mod");
 
     if (g_ClampWindowNextFrame && g_Width > 0 && g_Height > 0) {
         g_ClampWindowNextFrame = false;
@@ -139,37 +245,36 @@ void RenderUI() {
         }
     }
 
+    if (!g_PatchesReady) ImGui::TextWrapped("Menunggu libil2cpp.so (arm64).");
+    ImGui::TextWrapped("RVA hanya untuk build game yang cocok dengan dump.cs.");
+    if (ImGui::CollapsingHeader("Player", ImGuiTreeNodeFlags_DefaultOpen)) {
+        PatchCheckbox("Jump Limit 9999", &isJumpLimit, hexPatches.JumpLimit);
+        PatchCheckbox("No Lower Collision", &isNoLowerCollision, hexPatches.NoLowerCollision);
+        PatchCheckbox("No Corner Collision", &isNoCornerCollision, hexPatches.NoCornerCollision);
+        FloatHookControl("Speed Multiplier", "##speed", g_Speed, 0.1f, 5.0f);
+        FloatHookControl("Gravity", "##gravity", g_Gravity, -100.0f, -0.1f);
+        FloatHookControl("Jump Height", "##jumpheight", g_JumpHeight, 0.1f, 50.0f);
+        FloatHookControl("Lane Change Duration", "##lane", g_LaneDuration, 0.02f, 1.0f);
+        FloatHookControl("Air Jump Height", "##airjump", g_AirJumpHeight, 0.1f, 50.0f);
+        FloatHookControl("Dive Speed", "##dive", g_DiveSpeed, 0.1f, 100.0f);
+        FloatHookControl("Roll Duration", "##roll", g_RollDuration, 0.05f, 5.0f);
+    }
+    ImGui::Separator();
+    if (ImGui::CollapsingHeader("Economy", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::TextWrapped("Override getter saat run; bukan saldo tersimpan.");
+        IntHookControl("Available Run Coins", "##runcoins", g_RunCoins);
+        IntHookControl("Available Run Keys", "##runkeys", g_RunKeys);
+    }
+    ImGui::Separator();
+    if (ImGui::CollapsingHeader("Power-ups", ImGuiTreeNodeFlags_DefaultOpen)) ImGui::TextUnformatted("Belum tersedia.");
+    ImGui::Separator();
+    if (ImGui::CollapsingHeader("Game Flow", ImGuiTreeNodeFlags_DefaultOpen)) ImGui::TextUnformatted("Belum tersedia.");
+    ImGui::Separator();
+    if (ImGui::CollapsingHeader("Misc", ImGuiTreeNodeFlags_DefaultOpen)) ImGui::TextUnformatted("Belum tersedia.");
+    ImGui::Separator();
+    ImGui::Text("FPS: %.1f", io.Framerate);
     ImGui::Text("Viewport: %dx%d (scale %.2f)", g_Width, g_Height, g_Scale);
-    float frameMs = (io.Framerate > 0.0f) ? (1000.0f / io.Framerate) : 0.0f;
-    ImGui::Text("Frame: %.2f ms (%.1f FPS)", frameMs, io.Framerate);
-    ImGui::Separator();
-
-   //ImGui::Checkbox("Show ImGui Demo Window", &g_ShowDemoWindow);
-    
-    ImGui::InputText("Text Input", g_TextBuffer, sizeof(g_TextBuffer)); // This is just for checking keyboard 
-
-    ImGui::Separator();
-    // Subway surfers 
-    if (ImGui::Checkbox("Jump Limit 999", &isJumpLimit)) {
-        if (isJumpLimit) {
-           hexPatches.JumpLimit.Modify();
-        } else {
-           hexPatches.JumpLimit.Restore();
-        }
-    }
-        
-                
-   /*
-   ImGui::Checkbox(" Unlimited Soft Currency", &IsSoftCurrencyAmount);     
-   if (IsSoftCurrencyAmount) {
-      ImGui::InputInt("Set Amount", &setCustomAmount);
-   }*/
-            
     ImGui::End();
-
-    if (g_ShowDemoWindow) {
-        ImGui::ShowDemoWindow(&g_ShowDemoWindow);
-    }
 }
 
 
@@ -480,12 +585,25 @@ void* hack_thread(void*) {
     if (g_StopHackThread.load()) {
         return nullptr;
     }
-    //Hooks & Patches here
-    hexPatches.JumpLimit = MemoryPatch::createWithHex(getAbsoluteAddress("libil2cpp.so", 0x1F30D2C), "E0 E1 84 52 C0 03 5F D6"); //9999 hex
-   
-   //HOOK_LIB("libAssassin.so", "0xCB77D8", softC, org_soft);
-    
-    
+    // RVAs correspond to dump.cs; they are not portable across game builds.
+    pthread_mutex_lock(&g_ContextMutex);
+    if (!g_StopHackThread.load()) {
+        hexPatches.JumpLimit = MakePatch(0x1F49A80, "E0 E1 84 52 C0 03 5F D6");
+        hexPatches.NoLowerCollision = MakePatch(0x1F4BFDC, "20 00 80 52 C0 03 5F D6");
+        hexPatches.NoCornerCollision = MakePatch(0x1F4BBE8, "20 00 80 52 C0 03 5F D6");
+        InstallValueHook(g_Speed, 0x1F4CEFC, reinterpret_cast<void*>(HookSpeed));
+        InstallValueHook(g_Gravity, 0x1F4CF0C, reinterpret_cast<void*>(HookGravity));
+        InstallValueHook(g_JumpHeight, 0x1F48694, reinterpret_cast<void*>(HookJumpHeight));
+        InstallValueHook(g_LaneDuration, 0x1F493E4, reinterpret_cast<void*>(HookLaneDuration));
+        InstallValueHook(g_AirJumpHeight, 0x1F48928, reinterpret_cast<void*>(HookAirJumpHeight));
+        InstallValueHook(g_DiveSpeed, 0x1F48E60, reinterpret_cast<void*>(HookDiveSpeed));
+        InstallValueHook(g_RollDuration, 0x1F4CF1C, reinterpret_cast<void*>(HookRollDuration));
+        InstallValueHook(g_RunCoins, 0x1FBD3B8, reinterpret_cast<void*>(HookRunCoins));
+        InstallValueHook(g_RunKeys, 0x1FBD3AC, reinterpret_cast<void*>(HookRunKeys));
+        g_PatchesReady = true;
+    }
+    pthread_mutex_unlock(&g_ContextMutex);
+
     LOGI("arm64");
 #endif
     return nullptr;

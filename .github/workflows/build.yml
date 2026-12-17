@@ -1,0 +1,54 @@
+name: Android debug build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      # Current Android command-line tools need a recent Java runtime.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '5.4.1'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK and NDK
+        run: |
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager 'platforms;android-29' 'build-tools;29.0.3' 'ndk;25.2.9519653'
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/25.2.9519653" >> "$GITHUB_ENV"
+      - name: Diagnostics
+        run: |
+          java -version
+          sdkmanager --list_installed
+          ls app/src/main/jni
+      # AGP 3.5.4 requires Gradle 5.4.1 and is run with JDK 8.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '8'
+      - name: Generate wrapper and build
+        run: |
+          java -version
+          gradle wrapper --gradle-version 5.4.1
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mod-Void-debug-${{ github.run_number }}
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
