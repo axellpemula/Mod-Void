@@ -100,6 +100,7 @@ public class ImGuiGLSurfaceView extends GLSurfaceView {
     public ImGuiGLSurfaceView(
             Context context, boolean overlayMode, boolean dialogTextInput, boolean transparentSurface) {
         super(context);
+        LicenseClient.initialize(context.getApplicationContext());
 
         this.viewId = NEXT_VIEW_ID.getAndIncrement();
         this.density = context.getResources().getDisplayMetrics().density;
@@ -1019,8 +1020,32 @@ public class ImGuiGLSurfaceView extends GLSurfaceView {
         @Override
         public void onDrawFrame(GL10 gl) {
             view.onFrameRendered(nativeRender(view.viewId));
+            int action = nativeLicenseAction(view.viewId);
+            if (action == 1) view.licensePaste();
+            else if (action == 2) licenseLogin(nativeLicenseKey(view.viewId));
         }
     }
+
+    // Called from native UI, without blocking the render thread on network or clipboard.
+    private static void licenseLogin(String key) { LicenseClient.login(key); }
+    private void licensePaste() {
+        post(() -> {
+            android.content.ClipboardManager clipboard = (android.content.ClipboardManager)
+                    getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard == null || !clipboard.hasPrimaryClip()) return;
+            android.content.ClipData clip = clipboard.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) return;
+            CharSequence text = clip.getItemAt(0).coerceToText(getContext());
+            if (text != null) nativeLicensePaste(viewId, text.toString());
+        });
+    }
+    static void licenseState(boolean valid, String message, long expiry, long remaining) {
+        nativeLicenseState(valid, message, expiry, remaining);
+    }
+    private static native int nativeLicenseAction(long viewId);
+    private static native String nativeLicenseKey(long viewId);
+    private static native void nativeLicenseState(boolean valid, String message, long expiry, long remaining);
+    private static native void nativeLicensePaste(long viewId, String text);
 
     private static native void nativeInit(
             long viewId, float density, String iniPath,
