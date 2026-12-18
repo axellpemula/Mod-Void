@@ -15,10 +15,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
-import java.text.ParsePosition;
-import java.text.SimpleDateFormat;
 import java.util.Locale;
-import java.util.TimeZone;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -82,15 +79,6 @@ final class LicenseClient {
         return out.toString();
     }
 
-    private static long parseTime(String value) throws Exception {
-        SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
-        fmt.setTimeZone(TimeZone.getTimeZone("UTC")); fmt.setLenient(false);
-        ParsePosition p = new ParsePosition(0);
-        java.util.Date date = fmt.parse(value, p);
-        if (date == null || p.getIndex() != value.length()) throw new Exception("invalid_time");
-        return date.getTime();
-    }
-
     private static byte[] readBounded(InputStream input) throws Exception {
         try (InputStream in = input; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[2048]; int n;
@@ -138,10 +126,10 @@ final class LicenseClient {
             if (!p.optBoolean("valid", false) || !nonce.equals(p.optString("nonce")) ||
                 !hwid.equals(p.optString("hardware_id")) || !SLUG.equals(p.optString("tool")) ||
                 !VERSION.equals(p.optString("version"))) throw new Exception("payload_mismatch");
-            long server = parseTime(p.getString("server_time"));
+            long server = LicenseTime.parse(p.getString("server_time"));
             if (!p.has("expired_at")) throw new Exception("payload_mismatch");
             boolean permanent = p.isNull("expired_at");
-            long expires = permanent ? 0 : parseTime(p.getString("expired_at"));
+            long expires = permanent ? 0 : LicenseTime.parse(p.getString("expired_at"));
             long remaining = permanent ? Long.MAX_VALUE : expires - server - (SystemClock.elapsedRealtime() - started);
             if (remaining <= 0) throw new Exception("key_expired");
             synchronized (LicenseClient.class) {

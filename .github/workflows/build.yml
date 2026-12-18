@@ -44,6 +44,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '11'
+      - name: Test panel timestamps
+        run: |
+          mkdir -p "$RUNNER_TEMP/license-tests"
+          javac -d "$RUNNER_TEMP/license-tests" app/src/main/java/com/aide/imgui/LicenseTime.java tests/java/com/aide/imgui/LicenseTimeTest.java
+          java -cp "$RUNNER_TEMP/license-tests" com.aide.imgui.LicenseTimeTest
       - name: Generate wrapper and build
         shell: bash
         run: |
