@@ -532,9 +532,9 @@ void RenderUI() {
         ImGui::End();
         return;
     }
-    if (!g_PatchesReady) ImGui::TextWrapped("Menunggu libil2cpp.so (arm64).");
+    if (!g_PatchesReady) ImGui::TextWrapped("Menunggu libil2cpp.so...");
     ImGui::Text("FPS: %.1f", io.Framerate);
-    if (g_LicenseExpiryMs == 0) ImGui::TextUnformatted("Exp: Permanent");
+    if (g_LicenseExpiryMs == 0) ImGui::TextUnformatted("Exp: Lifetime");
     else {
         double left = std::max(0.0, g_LicenseDeadline - GetMonotonicTimeSeconds());
         if (left >= 86400.0) {
@@ -562,14 +562,14 @@ void RenderUI() {
     }
     ImGui::Separator();
     if (ImGui::CollapsingHeader("Economy", ImGuiTreeNodeFlags_DefaultOpen)) {
-        BoolHookControl("Free Coin/Key Purchase", g_FreeCurrencyPurchase);
+        BoolHookControl("Free Purchase", g_FreeCurrencyPurchase);
         ImGui::BeginDisabled(!g_SetWalletCurrency || !g_WalletReadHook.available);
-        ImGui::InputInt("Coins to Set", &g_NewCoins);
+        ImGui::InputInt("Coins", &g_NewCoins);
         g_NewCoins = std::max(0, g_NewCoins);
-        if (ImGui::Button("Set Coins")) g_QueuedCoins.store(g_NewCoins, std::memory_order_release);
-        ImGui::InputInt("Keys to Set", &g_NewKeys);
+        if (ImGui::Button("Set")) g_QueuedCoins.store(g_NewCoins, std::memory_order_release);
+        ImGui::InputInt("Keys", &g_NewKeys);
         g_NewKeys = std::max(0, g_NewKeys);
-        if (ImGui::Button("Set Keys")) g_QueuedKeys.store(g_NewKeys, std::memory_order_release);
+        if (ImGui::Button("Set")) g_QueuedKeys.store(g_NewKeys, std::memory_order_release);
         if (g_QueuedCoins.load() >= 0 || g_QueuedKeys.load() >= 0) {
             ImGui::TextUnformatted("Waiting for wallet read");
             if (ImGui::Button("Cancel Pending")) {
@@ -593,15 +593,15 @@ void RenderUI() {
     ImGui::Separator();
     if (ImGui::CollapsingHeader("Game Flow", ImGuiTreeNodeFlags_DefaultOpen)) {
         BoolHookControl("Free Revive", g_FreeRevive);
-        BoolHookControl("Auto Revive (Keys)", g_AutoRevive);
+        BoolHookControl("Auto Revive", g_AutoRevive);
         IntHookControl("Mission Boost", "##missionboost", g_MissionBoost);
         IntHookControl("Score Multiplier", "##scoremultiplier", g_ScoreMultiplier);
-        FloatHookControl("Run Distance (Read)", "##distance", g_Distance, 0.0f, 100000.0f);
+        FloatHookControl("Run Distance", "##distance", g_Distance, 0.0f, 100000.0f);
         FloatHookControl("Time Scale", "##timescale", g_TimeScale, 0.1f, 2.0f);
     }
     ImGui::Separator();
     if (ImGui::CollapsingHeader("Misc", ImGuiTreeNodeFlags_DefaultOpen)) {
-        BoolHookControl("Skip Interstitial", g_SkipInterstitial);
+        BoolHookControl("No Ads", g_SkipInterstitial);
     }
     ImGui::End();
 }
