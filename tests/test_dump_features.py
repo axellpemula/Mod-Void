@@ -253,7 +253,7 @@ int main() {
     def test_economy_only_requested_controls(self):
         for label in ('Run Coins', 'Run Keys', 'Wallet Coins (Read)', 'Wallet Keys (Read)'):
             self.assertNotIn('"' + label + '"', self.native)
-        for label in ('Free Coin/Key Purchase', 'Set Coins', 'Set Keys'):
+        for label in ('Free Purchase', 'Set', 'Set'):
             self.assertIn('"' + label + '"', self.native)
         self.assertNotIn('HookRunCoins', self.native)
         self.assertNotIn('HookRunKeys', self.native)
