@@ -259,6 +259,8 @@ int main() {
         self.assertNotIn('HookRunKeys', self.native)
 
     def test_license_wiring(self):
+        self.assertLess(self.native.index('TextUnformatted("Masukan Key:")'),
+                        self.native.index('InputText("##licensekey"'))
         client = (ROOT / 'app/src/main/java/com/aide/imgui/LicenseClient.java').read_text(encoding='utf-8')
         manifest = (ROOT / 'app/src/main/AndroidManifest.xml').read_text(encoding='utf-8')
         for field in ('"key"', '"tool_slug"', '"tool_version"', '"hardware_id"', '"nonce"'):

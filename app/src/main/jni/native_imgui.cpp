@@ -522,7 +522,8 @@ void RenderUI() {
     }
 
     if (!g_LicenseValid) {
-        ImGui::InputText("Key", g_LicenseInput, sizeof(g_LicenseInput),
+        ImGui::TextUnformatted("Masukan Key:");
+        ImGui::InputText("##licensekey", g_LicenseInput, sizeof(g_LicenseInput),
                          ImGuiInputTextFlags_CharsUppercase | ImGuiInputTextFlags_Password);
         if (ImGui::Button("Paste")) g_LicenseAction = 1;
         ImGui::SameLine();
