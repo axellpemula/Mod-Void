@@ -52,6 +52,9 @@ char g_LicenseInput[129] = {};
 std::string g_LicenseMessage;
 int g_LicenseAction = 0;
 int g_SelectedPage = 0;
+bool g_MenuOpen = true;
+bool g_BubbleDragging = false;
+ImVec2 g_BubblePos(-1.0f, -1.0f);
 int64_t g_LicenseExpiryMs = 0;
 double g_LicenseDeadline = 0;
 
@@ -530,8 +533,64 @@ void DisableLicensedFeatures() {
     }
 }
 
+// Compact, draggable launcher. The split-V emblem is drawn as vectors so it
+// remains crisp at every density without loading an external image asset.
+void RenderMenuBubble() {
+    const float screenW = ImMax(1.0f, static_cast<float>(g_Width));
+    const float screenH = ImMax(1.0f, static_cast<float>(g_Height));
+    const float size = ImMax(1.0f, ImMin(52.0f * g_Scale, ImMin(screenW, screenH)));
+    if (g_BubblePos.x < 0.0f || g_BubblePos.y < 0.0f)
+        g_BubblePos = ImVec2(screenW - size - 12.0f * g_Scale, screenH * 0.4f);
+    g_BubblePos.x = ImClamp(g_BubblePos.x, 0.0f, ImMax(0.0f, screenW - size));
+    g_BubblePos.y = ImClamp(g_BubblePos.y, 0.0f, ImMax(0.0f, screenH - size));
+
+    ImGui::SetNextWindowPos(g_BubblePos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(size, size), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1, 1));
+    ImGui::Begin("##void-bubble", nullptr, ImGuiWindowFlags_NoDecoration |
+                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                 ImGuiWindowFlags_NoBackground);
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    bool clicked = ImGui::InvisibleButton("##open-menu", ImVec2(size, size), ImGuiButtonFlags_EnableNav);
+    if (ImGui::IsItemActivated()) g_BubbleDragging = false;
+    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 4.0f * g_Scale)) {
+        g_BubbleDragging = true;
+        const ImVec2 delta = ImGui::GetIO().MouseDelta;
+        g_BubblePos.x = ImClamp(g_BubblePos.x + delta.x, 0.0f, ImMax(0.0f, screenW - size));
+        g_BubblePos.y = ImClamp(g_BubblePos.y + delta.y, 0.0f, ImMax(0.0f, screenH - size));
+    }
+    if (clicked && !g_BubbleDragging) g_MenuOpen = true;
+    if (ImGui::IsItemDeactivated()) g_BubbleDragging = false;
+
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImVec2 c(p.x + size * 0.5f, p.y + size * 0.5f);
+    const float r = size * 0.46f;
+    const ImU32 base = ImGui::GetColorU32(ImVec4(0.07f, 0.16f, 0.16f, 1.0f));
+    const ImU32 edge = ImGui::GetColorU32(ImVec4(0.42f, 0.71f, 0.63f, 1.0f));
+    const ImU32 mark = ImGui::GetColorU32(ImVec4(0.91f, 0.96f, 0.91f, 1.0f));
+    draw->AddCircleFilled(c, r, base, 40);
+    draw->AddCircle(c, r - size * 0.035f, edge, 40, ImMax(1.0f, size * 0.025f));
+    // Two offset strokes form a V with a narrow break through its lower point.
+    draw->AddQuadFilled(ImVec2(c.x - size * 0.25f, c.y - size * 0.20f),
+                        ImVec2(c.x - size * 0.13f, c.y - size * 0.20f),
+                        ImVec2(c.x + size * 0.025f, c.y + size * 0.16f),
+                        ImVec2(c.x - size * 0.04f, c.y + size * 0.24f), mark);
+    draw->AddQuadFilled(ImVec2(c.x + size * 0.15f, c.y - size * 0.20f),
+                        ImVec2(c.x + size * 0.26f, c.y - size * 0.20f),
+                        ImVec2(c.x + size * 0.025f, c.y + size * 0.24f),
+                        ImVec2(c.x - size * 0.025f, c.y + size * 0.13f), edge);
+    ImGui::End();
+    ImGui::PopStyleVar(3);
+}
+
 void RenderUI() {
     ImGuiIO& io = ImGui::GetIO();
+    if (!g_MenuOpen) {
+        RenderMenuBubble();
+        return;
+    }
 
     float maxWinW = (g_Width > 0) ? ImMax(160.0f, (float)g_Width - 32.0f) : 320.0f * g_Scale;
     float maxWinH = (g_Height > 0) ? ImMax(140.0f, (float)g_Height - 48.0f) : 260.0f * g_Scale;
@@ -547,7 +606,14 @@ void RenderUI() {
             ImVec2(ImMin(380.0f * g_Scale, maxWinW), ImMin(420.0f * g_Scale, maxWinH)),
             ImGuiCond_FirstUseEver);
 
-    ImGui::Begin("Void Mod");
+    // Ignore an old saved collapsed title bar; the close button now uses the bubble.
+    ImGui::SetNextWindowCollapsed(false, ImGuiCond_Always);
+    ImGui::Begin("Void Mod", &g_MenuOpen, ImGuiWindowFlags_NoCollapse);
+    if (!g_MenuOpen) {
+        ImGui::End();
+        RenderMenuBubble();
+        return;
+    }
 
     if (g_ClampWindowNextFrame && g_Width > 0 && g_Height > 0) {
         g_ClampWindowNextFrame = false;

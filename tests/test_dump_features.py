@@ -279,12 +279,18 @@ int main() {
         start = self.native.index('bool NavigationItem(')
         end = self.native.index('\n\nvoid DestroyImGuiLocked()', start)
         navigation = self.native[start:end]
+        start = self.native.index('void RenderMenuBubble()')
+        end = self.native.index('\nvoid RenderUI()', start)
+        bubble = self.native[start:end]
         harness = r"""
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <cassert>
 float g_Scale = 1.0f;
-""" + toggle + '\n' + navigation + r"""
+int g_Width = 500, g_Height = 500;
+bool g_MenuOpen = false, g_BubbleDragging = false;
+ImVec2 g_BubblePos(-1.0f, -1.0f);
+""" + toggle + '\n' + navigation + '\n' + bubble + r"""
 int main() {
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -314,6 +320,28 @@ int main() {
         ImGui::End(); ImGui::Render();
     }
     assert(enabled && !disabled && selected);
+    ImGui::DestroyContext();
+
+    ImGui::CreateContext();
+    ImGuiIO& bubbleIo = ImGui::GetIO();
+    bubbleIo.DisplaySize = ImVec2(500, 500); bubbleIo.DeltaTime = 1.0f/60.0f; bubbleIo.IniFilename = nullptr;
+    bubbleIo.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+    ImVec2 point; float originalX = 0;
+    for (int frame = 0; frame < 11; ++frame) {
+        if (frame == 1) bubbleIo.AddMousePosEvent(point.x, point.y);
+        if (frame == 2) bubbleIo.AddMouseButtonEvent(0, true);
+        if (frame == 3) bubbleIo.AddMouseButtonEvent(0, false);
+        if (frame == 4) { assert(g_MenuOpen); g_MenuOpen = false; originalX = g_BubblePos.x; }
+        if (frame == 5) bubbleIo.AddMousePosEvent(point.x, point.y);
+        if (frame == 6) bubbleIo.AddMouseButtonEvent(0, true);
+        if (frame == 7) bubbleIo.AddMousePosEvent(point.x - 70, point.y + 30);
+        if (frame == 8) bubbleIo.AddMouseButtonEvent(0, false);
+        ImGui::NewFrame();
+        RenderMenuBubble();
+        if (frame == 0) point = ImVec2(g_BubblePos.x + 26, g_BubblePos.y + 26);
+        ImGui::Render();
+    }
+    assert(!g_MenuOpen && g_BubblePos.x < originalX && g_BubblePos.x >= 0 && g_BubblePos.y >= 0);
     ImGui::DestroyContext();
 }
 """
@@ -348,6 +376,8 @@ int main() {
         self.assertIn('style.WindowTitleAlign = ImVec2(0.5f, 0.5f);', self.native)
         self.assertIn('style.ScrollbarSize = 8.0f;', self.native)
         self.assertIn('ImGuiButtonFlags_EnableNav', self.native)
+        self.assertIn('ImGui::Begin("Void Mod", &g_MenuOpen, ImGuiWindowFlags_NoCollapse);', self.native)
+        self.assertIn('ImGui::SetNextWindowCollapsed(false, ImGuiCond_Always);', self.native)
         self.assertIn('BeginChild("##navigation"', self.native)
         self.assertIn('BeginChild("##page"', self.native)
         for name in ('Player', 'Economy', 'Power-ups', 'Game Flow', 'Misc'):
