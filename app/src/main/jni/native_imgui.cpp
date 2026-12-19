@@ -26,8 +26,6 @@
 
 #include "Includes/InputBridge.h"
 #include "Includes/Macros.h"
-#include "KittyMemory/KittyMemory.h"
-#include "KittyMemory/MemoryPatch.h"
 
 namespace {
 
@@ -46,7 +44,6 @@ float g_Scale = 2.0f;
 double g_Time = 0.0;
 char g_IniPath[512] = {0};
 
-std::atomic<bool> g_StopHackThread(false);
 bool g_LicenseValid = false;
 char g_LicenseInput[129] = {};
 std::string g_LicenseMessage;
@@ -58,339 +55,7 @@ ImVec2 g_BubblePos(-1.0f, -1.0f);
 int64_t g_LicenseExpiryMs = 0;
 double g_LicenseDeadline = 0;
 
-// Patch state is accessed under g_ContextMutex by the render and setup threads.
 ImVec4 g_ClearColor = ImVec4(0.15f, 0.17f, 0.18f, 1.00f);
-struct My_Patches {
-    MemoryPatch JumpLimit;
-    MemoryPatch NoLowerCollision;
-    MemoryPatch NoCornerCollision;
-} hexPatches;
-bool isJumpLimit = false;
-bool isNoLowerCollision = false;
-bool isNoCornerCollision = false;
-bool g_PatchesReady = false;
-
-// Hook callbacks can run on game threads while the render thread edits controls.
-// CHookFunction publishes its trampoline after redirecting the entry, so a
-// callback arriving during installation waits for this separate mutex.
-pthread_mutex_t g_HookInstallMutex = PTHREAD_MUTEX_INITIALIZER;
-template <typename T> struct ValueHook {
-    std::atomic<void*> original{nullptr};
-    std::atomic<bool> enabled{false};
-    std::atomic<T> value;
-    bool available = false; // protected by g_ContextMutex
-    explicit ValueHook(T initial) : value(initial) {}
-};
-ValueHook<float> g_Speed(2.0f), g_Gravity(-10.0f), g_JumpHeight(10.0f);
-ValueHook<float> g_LaneDuration(0.1f), g_AirJumpHeight(10.0f), g_DiveSpeed(20.0f), g_RollDuration(0.5f);
-ValueHook<float> g_PowerDuration(120.0f), g_Distance(1000.0f);
-ValueHook<float> g_MagnetTime(120.0f), g_JetpackTime(120.0f), g_SneakerTime(120.0f);
-ValueHook<float> g_BoardTime(120.0f), g_ScoreBoostTime(120.0f), g_DoubleScoreTime(120.0f);
-ValueHook<float> g_JetpackSpeed(100.0f);
-using ObjectGetClass = void* (*)(void*);
-using ClassGetText = const char* (*)(void*);
-ObjectGetClass g_ObjectGetClass = nullptr;
-ClassGetText g_ClassGetName = nullptr;
-ClassGetText g_ClassGetNamespace = nullptr;
-ValueHook<int> g_ScoreMultiplier(50);
-ValueHook<int> g_WalletReadHook(0);
-using SetWalletCurrency = void (*)(void*, int, int, int64_t, const void*);
-SetWalletCurrency g_SetWalletCurrency = nullptr;
-std::atomic<int> g_QueuedCoins{-1}, g_QueuedKeys{-1};
-thread_local bool g_ApplyingWallet = false;
-int g_NewCoins = 9999, g_NewKeys = 99;
-ValueHook<bool> g_ActivePowerUpdate(false), g_MovementUpdate(false);
-ValueHook<bool> g_FreeCurrencyPurchase(true);
-using CloneCurrency = void* (*)(void*, const void*);
-CloneCurrency g_CloneCurrency = nullptr;
-ValueHook<bool> g_FreeRevive(true), g_SkipInterstitial(true), g_InterstitialHelper(true), g_AutoRevive(true);
-using ReviveWithKeys = void (*)(void*, const void*);
-ReviveWithKeys g_ReviveWithKeys = nullptr;
-ValueHook<int> g_MissionBoost(10);
-ValueHook<float> g_TimeScale(0.5f);
-using GetTimeScale = float (*)(int, const void*);
-using ChangeTimeScale = void (*)(int, float, float, const void*);
-GetTimeScale g_GetTimeScale = nullptr;
-ChangeTimeScale g_ChangeTimeScale = nullptr;
-// TimeScaleController.Update owns these values on the game thread.
-bool g_TimeScaleApplied = false;
-float g_PreviousDebugScale = 1.0f;
-float g_LastDebugScale = 1.0f;
-
-template <typename T> void* GetHookOriginal(ValueHook<T>& state) {
-    void* original = state.original.load(std::memory_order_acquire);
-    if (!original) {
-        pthread_mutex_lock(&g_HookInstallMutex);
-        original = state.original.load(std::memory_order_acquire);
-        pthread_mutex_unlock(&g_HookInstallMutex);
-    }
-    return original;
-}
-
-template <typename T> T CallValueHook(ValueHook<T>& state, void* instance, const void* method) {
-    using Original = T (*)(void*, const void*);
-    void* original = GetHookOriginal(state);
-    if (!original) return T();
-    if (instance && state.enabled.load(std::memory_order_relaxed))
-        return state.value.load(std::memory_order_relaxed);
-    return reinterpret_cast<Original>(original)(instance, method);
-}
-#define VALUE_CALLBACK(name, type, slot) \
-    type name(void* instance, const void* method) { return CallValueHook(slot, instance, method); }
-VALUE_CALLBACK(HookSpeed, float, g_Speed)
-VALUE_CALLBACK(HookGravity, float, g_Gravity)
-VALUE_CALLBACK(HookJumpHeight, float, g_JumpHeight)
-VALUE_CALLBACK(HookLaneDuration, float, g_LaneDuration)
-VALUE_CALLBACK(HookAirJumpHeight, float, g_AirJumpHeight)
-VALUE_CALLBACK(HookDiveSpeed, float, g_DiveSpeed)
-VALUE_CALLBACK(HookRollDuration, float, g_RollDuration)
-VALUE_CALLBACK(HookScoreMultiplier, int, g_ScoreMultiplier)
-VALUE_CALLBACK(HookDistance, float, g_Distance)
-VALUE_CALLBACK(HookJetpackSpeed, float, g_JetpackSpeed)
-#undef VALUE_CALLBACK
-
-// PowerConfig.GetDuration(int level), not the parameterless Power.GetDuration.
-// Specific config overrides take priority over the existing all-powers toggle.
-ValueHook<float>* FindPowerDurationOverride(void* instance) {
-    if (!instance || !g_ObjectGetClass || !g_ClassGetName || !g_ClassGetNamespace) return nullptr;
-    void* klass = g_ObjectGetClass(instance);
-    if (!klass) return nullptr;
-    const char* name = g_ClassGetName(klass);
-    const char* namespaze = g_ClassGetNamespace(klass);
-    if (!name || !namespaze || strcmp(namespaze, "SYBO.RunnerCore.Powers") != 0) return nullptr;
-    if (strcmp(name, "PowerConfigMagnet") == 0) return &g_MagnetTime;
-    if (strcmp(name, "PowerConfigJetpack") == 0) return &g_JetpackTime;
-    if (strcmp(name, "PowerConfigSuperSneaker") == 0) return &g_SneakerTime;
-    if (strcmp(name, "PowerConfigDefaultBoard") == 0) return &g_BoardTime;
-    if (strcmp(name, "PowerConfigScoreBooster") == 0) return &g_ScoreBoostTime;
-    if (strcmp(name, "PowerConfigDoubleScore") == 0) return &g_DoubleScoreTime;
-    return nullptr;
-}
-
-float HookPowerDuration(void* instance, int level, const void* method) {
-    using Original = float (*)(void*, int, const void*);
-    void* original = GetHookOriginal(g_PowerDuration);
-    if (!original) return 0.0f;
-    ValueHook<float>* specific = FindPowerDurationOverride(instance);
-    if (specific && specific->enabled.load(std::memory_order_relaxed))
-        return specific->value.load(std::memory_order_relaxed);
-    if (instance && g_PowerDuration.enabled.load(std::memory_order_relaxed))
-        return g_PowerDuration.value.load(std::memory_order_relaxed);
-    return reinterpret_cast<Original>(original)(instance, level, method);
-}
-
-// Temporarily override cached movement fields during the game's movement step.
-void HookMovementUpdate(void* instance, const void* method) {
-    using Original = void (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_MovementUpdate));
-    if (!original) return;
-    if (!instance) { original(instance, method); return; }
-    void* abilities = nullptr;
-    memcpy(&abilities, static_cast<unsigned char*>(instance) + 0xB0, sizeof(abilities));
-    if (!abilities) { original(instance, method); return; }
-    auto* p = static_cast<unsigned char*>(abilities);
-    const bool speed = g_Speed.enabled.load(std::memory_order_relaxed);
-    const bool gravity = g_Gravity.enabled.load(std::memory_order_relaxed);
-    const float requestedSpeed = g_Speed.value.load(std::memory_order_relaxed);
-    const float requestedGravity = g_Gravity.value.load(std::memory_order_relaxed);
-    float savedSpeed = 0, savedGravity = 0, after = 0;
-    if (speed) { memcpy(&savedSpeed, p + 0x78, 4); memcpy(p + 0x78, &requestedSpeed, 4); }
-    if (gravity) { memcpy(&savedGravity, p + 0x7C, 4); memcpy(p + 0x7C, &requestedGravity, 4); }
-    original(instance, method);
-    if (speed) { memcpy(&after, p + 0x78, 4); if (after == requestedSpeed) memcpy(p + 0x78, &savedSpeed, 4); }
-    if (gravity) { memcpy(&after, p + 0x7C, 4); if (after == requestedGravity) memcpy(p + 0x7C, &savedGravity, 4); }
-}
-
-// Temporarily expose the requested duration to the normal active-power update.
-// The saved duration is restored after the call unless the game changed it.
-void HookActivePowerUpdate(void* instance, const void* method) {
-    using Original = void (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_ActivePowerUpdate));
-    if (!original) return;
-    if (!instance) { original(instance, method); return; }
-    auto* p = static_cast<unsigned char*>(instance);
-    int status = 0;
-    void* config = nullptr;
-    memcpy(&status, p + 0x80, sizeof(status));
-    if (status != 1) { original(instance, method); return; }
-    memcpy(&config, p + 0x78, sizeof(config));
-    ValueHook<float>* specific = FindPowerDurationOverride(config);
-    ValueHook<float>* selected = nullptr;
-    if (specific && specific->enabled.load(std::memory_order_relaxed)) selected = specific;
-    else if (g_PowerDuration.enabled.load(std::memory_order_relaxed)) selected = &g_PowerDuration;
-    if (!selected) { original(instance, method); return; }
-    float saved = 0, after = 0;
-    const float desired = selected->value.load(std::memory_order_relaxed);
-    memcpy(&saved, p + 0x3C, sizeof(saved));
-    memcpy(p + 0x3C, &desired, sizeof(desired));
-    original(instance, method);
-    memcpy(&after, p + 0x3C, sizeof(after));
-    if (after == desired) memcpy(p + 0x3C, &saved, sizeof(saved));
-}
-
-// WalletModel.GetCurrency(CurrencyType): process queued writes, then return the real balance.
-int HookWalletCurrency(void* instance, int type, const void* method) {
-    using Original = int (*)(void*, int, const void*);
-    void* original = GetHookOriginal(g_WalletReadHook);
-    if (!original) return 0;
-    // Process each request on the thread invoking the live WalletModel getter.
-    // Never keep a managed object pointer across calls or scene transitions.
-    if (instance && g_SetWalletCurrency && !g_ApplyingWallet && (type == 1 || type == 2)) {
-        auto& pending = type == 1 ? g_QueuedCoins : g_QueuedKeys;
-        int value = pending.exchange(-1, std::memory_order_acq_rel);
-        if (value >= 0) {
-            g_ApplyingWallet = true;
-            g_SetWalletCurrency(instance, type, value, 0, nullptr);
-            g_ApplyingWallet = false;
-        }
-    }
-    return reinterpret_cast<Original>(original)(instance, type, method);
-}
-
-// Only the synchronous in-game currency purchase path is touched. Never mutate
-// the shared ProductData price: pass a separate Currency clone with zero value.
-void* HookPurchaseWithCurrency(void* instance, void* product, void* cost, const void* method) {
-    using Original = void* (*)(void*, void*, void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_FreeCurrencyPurchase));
-    if (!original) return nullptr;
-    if (!instance || !product || !cost || !g_CloneCurrency ||
-        !g_FreeCurrencyPurchase.enabled.load(std::memory_order_relaxed))
-        return original(instance, product, cost, method);
-    int type = 0;
-    memcpy(&type, static_cast<unsigned char*>(cost) + 0x10, sizeof(type));
-    // Do not reinterpret IAP, ad, or other payment types as free.
-    if (type != 1 && type != 2) return original(instance, product, cost, method);
-    void* clone = g_CloneCurrency(cost, nullptr);
-    if (!clone || clone == cost) return original(instance, product, cost, method);
-    int zero = 0;
-    memcpy(static_cast<unsigned char*>(clone) + 0x14, &zero, sizeof(zero));
-    return original(instance, product, clone, method);
-}
-
-// Override only the cost query; the normal revive flow still handles state.
-int HookReviveCost(void* instance, float runTime, const void* method) {
-    using Original = int (*)(void*, float, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_FreeRevive));
-    if (!original) return 0;
-    if (instance && g_FreeRevive.enabled.load(std::memory_order_relaxed)) return 0;
-    return original(instance, runTime, method);
-}
-
-// Run the game's own key-revive action after the base screen has prepared.
-// It remains subject to the game's normal key availability and state checks.
-void HookReviveScreenPrepare(void* instance, const void* method) {
-    using Original = void (*)(void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_AutoRevive));
-    if (!original) return;
-    original(instance, method);
-    if (instance && g_AutoRevive.enabled.load(std::memory_order_relaxed))
-        g_ReviveWithKeys(instance, nullptr);
-}
-
-// Apply a bounded multiplier only to positive additive objective progress.
-// Set/reset and ChangeIfHigher events keep their original semantics.
-void HookMissionProgress(void* instance, void* objective, int mode, int value, const void* method) {
-    using Original = void (*)(void*, void*, int, int, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_MissionBoost));
-    if (!original) return;
-    if (instance && objective && mode == 0 && value > 0 &&
-        g_MissionBoost.enabled.load(std::memory_order_relaxed)) {
-        int multiplier = std::min(1000, std::max(1, g_MissionBoost.value.load(std::memory_order_relaxed)));
-        value = value > INT_MAX / multiplier ? INT_MAX : value * multiplier;
-    }
-    original(instance, objective, mode, value, method);
-}
-
-// Skip the placement check for interstitials only, not rewarded ads.
-bool HookInterstitialCheck(void* instance, void* placement, const void* method) {
-    using Original = bool (*)(void*, void*, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_SkipInterstitial));
-    if (!original) return false;
-    if (instance && placement && g_SkipInterstitial.enabled.load(std::memory_order_relaxed)) return false;
-    return original(instance, placement, method);
-}
-
-// Also suppress the higher-level interstitial helper, leaving rewarded ads alone.
-bool HookTryShowInterstitial(void* instance, int location, const void* method) {
-    using Original = bool (*)(void*, int, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_InterstitialHelper));
-    if (!original) return false;
-    if (instance && g_SkipInterstitial.enabled.load(std::memory_order_relaxed)) return false;
-    return original(instance, location, method);
-}
-
-// Apply the game's Debug key from its own update thread. Other time-scale keys,
-// including pause, remain under the game's control.
-void HookTimeScaleUpdate(float delta, const void* method) {
-    using Original = void (*)(float, const void*);
-    auto original = reinterpret_cast<Original>(GetHookOriginal(g_TimeScale));
-    if (!original) return;
-    original(delta, method);
-    const bool enabled = g_TimeScale.enabled.load(std::memory_order_relaxed);
-    constexpr int debugKey = 4; // TimeScaleKey.Debug
-    if (enabled) {
-        const float requested = g_TimeScale.value.load(std::memory_order_relaxed);
-        const float current = g_GetTimeScale(debugKey, nullptr);
-        if (!g_TimeScaleApplied) {
-            g_PreviousDebugScale = current;
-            g_TimeScaleApplied = true;
-            g_LastDebugScale = -1.0f;
-        } else if (current != g_LastDebugScale) {
-            // Preserve a newer debug-key value set by the game or another tool.
-            g_PreviousDebugScale = current;
-        }
-        if (requested != current) {
-            g_ChangeTimeScale(debugKey, requested, 0.0f, nullptr);
-        }
-        g_LastDebugScale = requested;
-    } else if (g_TimeScaleApplied) {
-        g_ChangeTimeScale(debugKey, g_PreviousDebugScale, 0.0f, nullptr);
-        g_TimeScaleApplied = false;
-    }
-}
-
-// Do not read an RVA outside a readable executable libil2cpp mapping. This is
-// not a build-identity check: offsets still require the exact matching game.
-bool IsExecutableTarget(uintptr_t address, size_t size) {
-    if (!address || !size || address > UINTPTR_MAX - size) return false;
-    FILE* maps = fopen("/proc/self/maps", "r");
-    if (!maps) return false;
-    char line[1024];
-    bool found = false;
-    while (fgets(line, sizeof(line), maps)) {
-        unsigned long start, end;
-        char perms[5] = {};
-        if (sscanf(line, "%lx-%lx %4s", &start, &end, perms) == 3 &&
-            perms[0] == 'r' && perms[2] == 'x' && strstr(line, "libil2cpp.so") &&
-            address >= start && address + size <= end) {
-            found = true;
-            break;
-        }
-    }
-    fclose(maps);
-    return found;
-}
-
-MemoryPatch MakePatch(uintptr_t rva, const char* hex) {
-    uintptr_t address = getAbsoluteAddress("libil2cpp.so", rva);
-    if (!IsExecutableTarget(address, 8)) return MemoryPatch();
-    return MemoryPatch::createWithHex(address, hex);
-}
-
-template <typename T> void InstallValueHook(ValueHook<T>& state, uintptr_t rva, void* callback) {
-    uintptr_t address = getAbsoluteAddress("libil2cpp.so", rva);
-    if (!IsExecutableTarget(address, 20)) return;
-    void* original = nullptr;
-    pthread_mutex_lock(&g_HookInstallMutex);
-    int result = hook(reinterpret_cast<void*>(address), callback, &original);
-    if (result == CHOOK_OK && original) {
-        state.original.store(original, std::memory_order_release);
-        state.available = true;
-    } else {
-        LOGE("Hook failed at RVA 0x%lx: %d", (unsigned long)rva, result);
-    }
-    pthread_mutex_unlock(&g_HookInstallMutex);
-}
 
 // A full-width, touch-sized control. The native ImGui item owns interaction;
 // the switch and row are drawn separately so state and disabled alpha remain clear.
@@ -420,52 +85,6 @@ bool ToggleRow(const char* label, bool* value) {
                   ImGui::GetColorU32(ImGuiCol_Text), label, nullptr, labelWidth, &clip);
     ImGui::PopID();
     return clicked;
-}
-
-void FloatHookControl(const char* label, const char* id, ValueHook<float>& state,
-                      float minimum, float maximum) {
-    bool enabled = state.enabled.load(std::memory_order_relaxed);
-    ImGui::BeginDisabled(!state.available);
-    if (ToggleRow(label, &enabled)) state.enabled.store(enabled, std::memory_order_relaxed);
-    if (enabled) {
-        float value = state.value.load(std::memory_order_relaxed);
-        ImGui::SetNextItemWidth(-1.0f);
-        if (ImGui::SliderFloat(id, &value, minimum, maximum)) state.value.store(value, std::memory_order_relaxed);
-    }
-    ImGui::EndDisabled();
-}
-
-void IntHookControl(const char* label, const char* id, ValueHook<int>& state) {
-    bool enabled = state.enabled.load(std::memory_order_relaxed);
-    ImGui::BeginDisabled(!state.available);
-    if (ToggleRow(label, &enabled)) state.enabled.store(enabled, std::memory_order_relaxed);
-    if (enabled) {
-        int value = state.value.load(std::memory_order_relaxed);
-        ImGui::SetNextItemWidth(-1.0f);
-        if (ImGui::InputInt(id, &value)) state.value.store(std::max(0, value), std::memory_order_relaxed);
-    }
-    ImGui::EndDisabled();
-}
-
-void BoolHookControl(const char* label, ValueHook<bool>& state) {
-    bool enabled = state.enabled.load(std::memory_order_relaxed);
-    ImGui::BeginDisabled(!state.available);
-    if (ToggleRow(label, &enabled)) state.enabled.store(enabled, std::memory_order_relaxed);
-    ImGui::EndDisabled();
-}
-
-void PatchCheckbox(const char* label, bool* enabled, MemoryPatch& patch) {
-    ImGui::BeginDisabled(!g_PatchesReady || !patch.isValid());
-    if (ToggleRow(label, enabled)) {
-        if (!(*enabled ? patch.Modify() : patch.Restore())) {
-            *enabled = !*enabled;
-            LOGE("Failed to toggle patch: %s", label);
-        } else {
-            char* begin = reinterpret_cast<char*>(patch.get_TargetAddress());
-            __builtin___clear_cache(begin, begin + patch.get_PatchSize());
-        }
-    }
-    ImGui::EndDisabled();
 }
 
 // Navigation is deliberately drawn as a compact rail rather than a stack of
@@ -508,30 +127,6 @@ double GetMonotonicTimeSeconds() {
 
 
 
-
-// Called under g_ContextMutex whenever authorization is lost.
-void DisableLicensedFeatures() {
-    g_Speed.enabled = false; g_Gravity.enabled = false; g_JumpHeight.enabled = false;
-    g_LaneDuration.enabled = false; g_AirJumpHeight.enabled = false; g_DiveSpeed.enabled = false;
-    g_RollDuration.enabled = false; g_PowerDuration.enabled = false; g_Distance.enabled = false;
-    g_MagnetTime.enabled = false; g_JetpackTime.enabled = false; g_SneakerTime.enabled = false;
-    g_BoardTime.enabled = false; g_ScoreBoostTime.enabled = false; g_DoubleScoreTime.enabled = false;
-    g_JetpackSpeed.enabled = false; g_ScoreMultiplier.enabled = false;
-    g_FreeCurrencyPurchase.enabled = false; g_FreeRevive.enabled = false; g_AutoRevive.enabled = false;
-    g_SkipInterstitial.enabled = false; g_MissionBoost.enabled = false; g_TimeScale.enabled = false;
-    g_QueuedCoins.store(-1); g_QueuedKeys.store(-1);
-    struct PatchState { bool* on; MemoryPatch* patch; };
-    PatchState patches[] = {{&isJumpLimit, &hexPatches.JumpLimit},
-                            {&isNoLowerCollision, &hexPatches.NoLowerCollision},
-                            {&isNoCornerCollision, &hexPatches.NoCornerCollision}};
-    for (auto& p : patches) {
-        if (*p.on && p.patch->isValid() && p.patch->Restore()) {
-            char* begin = reinterpret_cast<char*>(p.patch->get_TargetAddress());
-            __builtin___clear_cache(begin, begin + p.patch->get_PatchSize());
-            *p.on = false;
-        }
-    }
-}
 
 // Compact, draggable launcher. The split-V emblem is drawn as vectors so it
 // remains crisp at every density without loading an external image asset.
@@ -650,7 +245,6 @@ void RenderUI() {
         ImGui::End();
         return;
     }
-    if (!g_PatchesReady) ImGui::TextWrapped("Menunggu libil2cpp.so...");
     ImGui::Text("FPS: %.1f", io.Framerate);
     if (g_LicenseExpiryMs == 0) ImGui::TextUnformatted("Exp: Lifetime");
     else {
@@ -669,7 +263,7 @@ void RenderUI() {
     ImGui::Separator();
     ImGui::Spacing();
     static const char* const pages[] = {"Player", "Economy", "Power-ups", "Game Flow", "Misc"};
-    static const char* const details[] = {"Gerakan dan kontrol", "Pembelian dan saldo", "Durasi dan kecepatan", "Revive dan progres", "Lainnya"};
+    static const char* const details[] = {"Kontrol pemain", "Koleksi dan item", "Kemampuan", "Alur permainan", "Pengaturan lainnya"};
     const float availableWidth = ImGui::GetContentRegionAvail().x;
     const bool compact = availableWidth < 265.0f * g_Scale;
     const float railWidth = 87.0f * g_Scale;
@@ -694,64 +288,7 @@ void RenderUI() {
     ImGui::TextColored(ImVec4(0.60f, 0.83f, 0.72f, 1.0f), "%s", pages[g_SelectedPage]);
     ImGui::TextDisabled("%s", details[g_SelectedPage]);
     ImGui::Spacing();
-    if (g_SelectedPage == 0) {
-        PatchCheckbox("Jump No Limit", &isJumpLimit, hexPatches.JumpLimit);
-        PatchCheckbox("No Low Collision", &isNoLowerCollision, hexPatches.NoLowerCollision);
-        PatchCheckbox("No Corner Collision", &isNoCornerCollision, hexPatches.NoCornerCollision);
-        FloatHookControl("Speed", "##speed", g_Speed, 0.1f, 5.0f);
-        FloatHookControl("Gravity", "##gravity", g_Gravity, -100.0f, -0.1f);
-        FloatHookControl("Jump Height", "##jumpheight", g_JumpHeight, 0.1f, 50.0f);
-        FloatHookControl("Lane Time", "##lane", g_LaneDuration, 0.02f, 1.0f);
-        FloatHookControl("Air Jump", "##airjump", g_AirJumpHeight, 0.1f, 50.0f);
-        FloatHookControl("Dive Speed", "##dive", g_DiveSpeed, 0.1f, 100.0f);
-        FloatHookControl("Roll Duration", "##roll", g_RollDuration, 0.05f, 5.0f);
-    }
-    if (g_SelectedPage == 1) {
-        BoolHookControl("Free Purchase", g_FreeCurrencyPurchase);
-        ImGui::BeginDisabled(!g_SetWalletCurrency || !g_WalletReadHook.available);
-        ImGui::Spacing();
-        ImGui::TextUnformatted("Coins");
-        ImGui::SetNextItemWidth(-1.0f);
-        ImGui::InputInt("##coins-to-set", &g_NewCoins);
-        g_NewCoins = std::max(0, g_NewCoins);
-        if (ImGui::Button("Set##coins")) g_QueuedCoins.store(g_NewCoins, std::memory_order_release);
-        ImGui::Spacing();
-        ImGui::TextUnformatted("Keys");
-        ImGui::SetNextItemWidth(-1.0f);
-        ImGui::InputInt("##keys-to-set", &g_NewKeys);
-        g_NewKeys = std::max(0, g_NewKeys);
-        if (ImGui::Button("Set##keys")) g_QueuedKeys.store(g_NewKeys, std::memory_order_release);
-        if (g_QueuedCoins.load() >= 0 || g_QueuedKeys.load() >= 0) {
-            ImGui::TextUnformatted("Waiting for wallet read");
-            if (ImGui::Button("Cancel Pending")) {
-                g_QueuedCoins.store(-1, std::memory_order_release);
-                g_QueuedKeys.store(-1, std::memory_order_release);
-            }
-        }
-        ImGui::EndDisabled();
-    }
-    if (g_SelectedPage == 2) {
-        FloatHookControl("Power Duration", "##powerduration", g_PowerDuration, 1.0f, 600.0f);
-        FloatHookControl("Magnet Time", "##magnettime", g_MagnetTime, 1.0f, 600.0f);
-        FloatHookControl("Jetpack Time", "##jetpacktime", g_JetpackTime, 1.0f, 600.0f);
-        FloatHookControl("Sneakers Time", "##sneakertime", g_SneakerTime, 1.0f, 600.0f);
-        FloatHookControl("Board Time", "##boardtime", g_BoardTime, 1.0f, 600.0f);
-        FloatHookControl("Score Boost Time", "##scoreboosttime", g_ScoreBoostTime, 1.0f, 600.0f);
-        FloatHookControl("2x Score Time", "##doublescoretime", g_DoubleScoreTime, 1.0f, 600.0f);
-        FloatHookControl("Jetpack Speed", "##jetpackspeed", g_JetpackSpeed, 1.0f, 300.0f);
-    }
-    if (g_SelectedPage == 3) {
-        BoolHookControl("Free Revive", g_FreeRevive);
-        BoolHookControl("Auto Revive", g_AutoRevive);
-        IntHookControl("Mission Boost", "##missionboost", g_MissionBoost);
-        IntHookControl("Score Multiplier", "##scoremultiplier", g_ScoreMultiplier);
-        FloatHookControl("Run Distance", "##distance", g_Distance, 0.0f, 100000.0f);
-        FloatHookControl("Time Scale", "##timescale", g_TimeScale, 0.1f, 2.0f);
-    }
-    if (g_SelectedPage == 4) {
-        BoolHookControl("No Ads", g_SkipInterstitial);
-        ImGui::TextDisabled("Iklan selingan");
-    }
+    ImGui::TextWrapped("Fitur FRAG belum tersedia.");
     ImGui::EndChild();
     ImGui::PopID();
     ImGui::End();
@@ -802,7 +339,6 @@ Java_com_aide_imgui_ImGuiGLSurfaceView_nativeLicenseState(JNIEnv* env, jclass, j
         g_LicenseDeadline = GetMonotonicTimeSeconds() + (double)remaining / 1000.0;
         memset(g_LicenseInput, 0, sizeof(g_LicenseInput));
     } else {
-        DisableLicensedFeatures();
         g_LicenseExpiryMs = 0;
         g_LicenseDeadline = 0;
     }
@@ -824,9 +360,6 @@ Java_com_aide_imgui_ImGuiGLSurfaceView_nativeInit(
     g_ActiveViewId = viewId;
     g_TransparentOverlay = (transparentOverlay == JNI_TRUE);
     g_TransparentSurface = g_TransparentOverlay || (transparentSurface == JNI_TRUE);
-    if (!g_TransparentOverlay) {
-        g_StopHackThread.store(true);
-    }
 
     if (!g_ContextCreated) {
         IMGUI_CHECKVERSION();
@@ -978,7 +511,6 @@ Java_com_aide_imgui_ImGuiGLSurfaceView_nativeShutdown(JNIEnv* env, jclass clazz,
         pthread_mutex_unlock(&g_ContextMutex);
         return;
     }
-    g_StopHackThread.store(true);
     DestroyImGuiLocked();
     pthread_mutex_unlock(&g_ContextMutex);
 }
@@ -1127,94 +659,9 @@ Java_com_aide_imgui_ImGuiGLSurfaceView_nativeCancelInputText(JNIEnv* env, jclass
     input_bridge::CancelInputText();
 }
 
-void* hack_thread(void*) {
-#if defined(__aarch64__)
-    CHookSetLogger([](const char* message, void*) {
-        if (message != nullptr) {
-            LOGI("CustomHook: %s", message);
-        }
-    }, nullptr);
-
-    while (!g_StopHackThread.load() && !isLibraryLoaded("libil2cpp.so")) {
-        sleep(1);
-    }
-    if (g_StopHackThread.load()) {
-        return nullptr;
-    }
-    // RVAs correspond to dump.cs; they are not portable across game builds.
-    pthread_mutex_lock(&g_ContextMutex);
-    if (!g_StopHackThread.load()) {
-        hexPatches.JumpLimit = MakePatch(0x1F49A80, "E0 E1 84 52 C0 03 5F D6");
-        hexPatches.NoLowerCollision = MakePatch(0x1F4BFDC, "20 00 80 52 C0 03 5F D6");
-        hexPatches.NoCornerCollision = MakePatch(0x1F4BBE8, "20 00 80 52 C0 03 5F D6");
-        InstallValueHook(g_MovementUpdate, 0x1F4A008, reinterpret_cast<void*>(HookMovementUpdate));
-        InstallValueHook(g_Speed, 0x1F4CEFC, reinterpret_cast<void*>(HookSpeed));
-        InstallValueHook(g_Gravity, 0x1F4CF0C, reinterpret_cast<void*>(HookGravity));
-        InstallValueHook(g_JumpHeight, 0x1F48694, reinterpret_cast<void*>(HookJumpHeight));
-        InstallValueHook(g_LaneDuration, 0x1F493E4, reinterpret_cast<void*>(HookLaneDuration));
-        InstallValueHook(g_AirJumpHeight, 0x1F48928, reinterpret_cast<void*>(HookAirJumpHeight));
-        InstallValueHook(g_DiveSpeed, 0x1F48E60, reinterpret_cast<void*>(HookDiveSpeed));
-        InstallValueHook(g_RollDuration, 0x1F4CF1C, reinterpret_cast<void*>(HookRollDuration));
-        const uintptr_t setWallet = getAbsoluteAddress("libil2cpp.so", 0x3DFA2D4);
-        if (IsExecutableTarget(setWallet, 4)) g_SetWalletCurrency = reinterpret_cast<SetWalletCurrency>(setWallet);
-        InstallValueHook(g_WalletReadHook, 0x3DF9CAC, reinterpret_cast<void*>(HookWalletCurrency));
-        InstallValueHook(g_ScoreMultiplier, 0x1FBC188, reinterpret_cast<void*>(HookScoreMultiplier));
-        // Resolve metadata APIs only if exported by the loaded target. The
-        // general power control remains available when these are absent.
-        void* il2cpp = dlopen("libil2cpp.so", RTLD_NOW | RTLD_NOLOAD);
-        if (il2cpp) {
-            g_ObjectGetClass = reinterpret_cast<ObjectGetClass>(dlsym(il2cpp, "il2cpp_object_get_class"));
-            g_ClassGetName = reinterpret_cast<ClassGetText>(dlsym(il2cpp, "il2cpp_class_get_name"));
-            g_ClassGetNamespace = reinterpret_cast<ClassGetText>(dlsym(il2cpp, "il2cpp_class_get_namespace"));
-            dlclose(il2cpp);
-        }
-        InstallValueHook(g_PowerDuration, 0x1F346BC, reinterpret_cast<void*>(HookPowerDuration));
-        InstallValueHook(g_ActivePowerUpdate, 0x1F3526C, reinterpret_cast<void*>(HookActivePowerUpdate));
-        const bool canIdentifyPower = g_PowerDuration.available && g_ObjectGetClass && g_ClassGetName && g_ClassGetNamespace;
-        g_MagnetTime.available = g_JetpackTime.available = g_SneakerTime.available = canIdentifyPower;
-        g_BoardTime.available = g_ScoreBoostTime.available = g_DoubleScoreTime.available = canIdentifyPower;
-        InstallValueHook(g_JetpackSpeed, 0x1F4D418, reinterpret_cast<void*>(HookJetpackSpeed));
-        InstallValueHook(g_Distance, 0x1FBD394, reinterpret_cast<void*>(HookDistance));
-        // Currency.Clone is a managed allocation; resolve it before exposing the control.
-        const uintptr_t cloneCurrency = getAbsoluteAddress("libil2cpp.so", 0x3D9A550);
-        if (IsExecutableTarget(cloneCurrency, 4)) {
-            g_CloneCurrency = reinterpret_cast<CloneCurrency>(cloneCurrency);
-            InstallValueHook(g_FreeCurrencyPurchase, 0x250B69C, reinterpret_cast<void*>(HookPurchaseWithCurrency));
-        }
-        InstallValueHook(g_FreeRevive, 0x22C0840, reinterpret_cast<void*>(HookReviveCost));
-        const uintptr_t reviveWithKeys = getAbsoluteAddress("libil2cpp.so", 0x218034C);
-        if (IsExecutableTarget(reviveWithKeys, 4)) {
-            g_ReviveWithKeys = reinterpret_cast<ReviveWithKeys>(reviveWithKeys);
-            InstallValueHook(g_AutoRevive, 0x217F118, reinterpret_cast<void*>(HookReviveScreenPrepare));
-        }
-        InstallValueHook(g_MissionBoost, 0x246D408, reinterpret_cast<void*>(HookMissionProgress));
-        InstallValueHook(g_SkipInterstitial, 0x23814E4, reinterpret_cast<void*>(HookInterstitialCheck));
-        InstallValueHook(g_InterstitialHelper, 0x1FDC15C, reinterpret_cast<void*>(HookTryShowInterstitial));
-        g_SkipInterstitial.available = g_SkipInterstitial.available || g_InterstitialHelper.available;
-        const uintptr_t getScale = getAbsoluteAddress("libil2cpp.so", 0x22D8628);
-        const uintptr_t changeScale = getAbsoluteAddress("libil2cpp.so", 0x22D82B4);
-        if (IsExecutableTarget(getScale, 4) && IsExecutableTarget(changeScale, 4)) {
-            g_GetTimeScale = reinterpret_cast<GetTimeScale>(getScale);
-            g_ChangeTimeScale = reinterpret_cast<ChangeTimeScale>(changeScale);
-            InstallValueHook(g_TimeScale, 0x22D86A8, reinterpret_cast<void*>(HookTimeScaleUpdate));
-        }
-        g_PatchesReady = true;
-    }
-    pthread_mutex_unlock(&g_ContextMutex);
-
-    LOGI("arm64");
-#endif
-    return nullptr;
-}
-
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
     (void)vm;
     (void)reserved;
-
-    pthread_t gameThread = 0;
-    if (pthread_create(&gameThread, nullptr, hack_thread, nullptr) == 0) {
-        pthread_detach(gameThread);
-    }
 
     return JNI_VERSION_1_6;
 }

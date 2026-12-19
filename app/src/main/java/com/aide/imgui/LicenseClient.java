@@ -24,7 +24,7 @@ import javax.net.ssl.HttpsURLConnection;
 /** Signed online license session. Keys are held in process memory only. */
 final class LicenseClient {
     private static final String ENDPOINT = "https://xlooppanelid.vercel.app/api/validate";
-    private static final String SLUG = "subway-surf", VERSION = "0.1.5";
+    private static final String SLUG = "frag", VERSION = "1.0.0";
     private static final String PUBLIC_DER = "MCowBQYDK2VwAyEAKgIC1sJK8ls/kT0dYZTpJkHb6Imjp0knnY/mn6FkOb4=";
     private static final long REFRESH_MS = 5 * 60 * 1000L;
     private static final ScheduledExecutorService TIMER = Executors.newSingleThreadScheduledExecutor();
