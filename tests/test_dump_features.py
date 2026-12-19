@@ -253,8 +253,10 @@ int main() {
     def test_economy_only_requested_controls(self):
         for label in ('Run Coins', 'Run Keys', 'Wallet Coins (Read)', 'Wallet Keys (Read)'):
             self.assertNotIn('"' + label + '"', self.native)
-        for label in ('Free Coin/Key Purchase', 'Set Coins', 'Set Keys'):
+        for label in ('Free Purchase', 'Coins', 'Keys', 'Set##coins', 'Set##keys'):
             self.assertIn('"' + label + '"', self.native)
+        self.assertIn('ImGui::Button("Set##coins")) g_QueuedCoins.store', self.native)
+        self.assertIn('ImGui::Button("Set##keys")) g_QueuedKeys.store', self.native)
         self.assertNotIn('HookRunCoins', self.native)
         self.assertNotIn('HookRunKeys', self.native)
 
