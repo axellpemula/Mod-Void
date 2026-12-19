@@ -51,11 +51,15 @@ bool g_LicenseValid = false;
 char g_LicenseInput[129] = {};
 std::string g_LicenseMessage;
 int g_LicenseAction = 0;
+int g_SelectedPage = 0;
+bool g_MenuOpen = true;
+bool g_BubbleDragging = false;
+ImVec2 g_BubblePos(-1.0f, -1.0f);
 int64_t g_LicenseExpiryMs = 0;
 double g_LicenseDeadline = 0;
 
 // Patch state is accessed under g_ContextMutex by the render and setup threads.
-ImVec4 g_ClearColor = ImVec4(0.94f, 0.94f, 0.94f, 1.00f);
+ImVec4 g_ClearColor = ImVec4(0.15f, 0.17f, 0.18f, 1.00f);
 struct My_Patches {
     MemoryPatch JumpLimit;
     MemoryPatch NoLowerCollision;
@@ -388,16 +392,45 @@ template <typename T> void InstallValueHook(ValueHook<T>& state, uintptr_t rva, 
     pthread_mutex_unlock(&g_HookInstallMutex);
 }
 
+// A full-width, touch-sized control. The native ImGui item owns interaction;
+// the switch and row are drawn separately so state and disabled alpha remain clear.
+bool ToggleRow(const char* label, bool* value) {
+    ImGui::PushID(label);
+    const float width = ImMax(1.0f, ImGui::GetContentRegionAvail().x);
+    const float labelWidth = ImMax(1.0f, width - 54.0f * g_Scale);
+    const ImVec2 labelSize = ImGui::CalcTextSize(label, nullptr, false, labelWidth);
+    const float h = ImMax(34.0f * g_Scale, labelSize.y + 14.0f * g_Scale);
+    ImVec2 pos = ImGui::GetCursorScreenPos();
+    bool clicked = ImGui::InvisibleButton("##toggle", ImVec2(width, h), ImGuiButtonFlags_EnableNav);
+    if (clicked) *value = !*value;
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImU32 row = ImGui::GetColorU32(ImGui::IsItemHovered() ? ImVec4(0.31f, 0.34f, 0.35f, 1) : ImVec4(0.25f, 0.28f, 0.29f, 1));
+    draw->AddRectFilled(pos, ImVec2(pos.x + width, pos.y + h), row, 6.0f * g_Scale);
+    const float trackW = 30.0f * g_Scale, trackH = 17.0f * g_Scale;
+    const float right = pos.x + width - 9.0f * g_Scale;
+    const float top = pos.y + (h - trackH) * 0.5f;
+    draw->AddRectFilled(ImVec2(right - trackW, top), ImVec2(right, top + trackH),
+                        ImGui::GetColorU32(*value ? ImVec4(0.36f, 0.69f, 0.57f, 1) : ImVec4(0.42f, 0.46f, 0.46f, 1)), trackH * 0.5f);
+    const float knob = trackH * 0.35f;
+    draw->AddCircleFilled(ImVec2(*value ? right - trackH * 0.5f : right - trackW + trackH * 0.5f,
+                                  top + trackH * 0.5f), knob, ImGui::GetColorU32(ImVec4(1, 1, 1, 1)));
+    const ImVec4 clip(pos.x + 9.0f * g_Scale, pos.y, right - trackW - 6.0f * g_Scale, pos.y + h);
+    draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+                  ImVec2(pos.x + 9.0f * g_Scale, pos.y + (h - labelSize.y) * 0.5f),
+                  ImGui::GetColorU32(ImGuiCol_Text), label, nullptr, labelWidth, &clip);
+    ImGui::PopID();
+    return clicked;
+}
+
 void FloatHookControl(const char* label, const char* id, ValueHook<float>& state,
                       float minimum, float maximum) {
     bool enabled = state.enabled.load(std::memory_order_relaxed);
     ImGui::BeginDisabled(!state.available);
-    if (ImGui::Checkbox(label, &enabled)) state.enabled.store(enabled, std::memory_order_relaxed);
+    if (ToggleRow(label, &enabled)) state.enabled.store(enabled, std::memory_order_relaxed);
     if (enabled) {
         float value = state.value.load(std::memory_order_relaxed);
-        ImGui::PushItemWidth(180.0f * g_Scale);
+        ImGui::SetNextItemWidth(-1.0f);
         if (ImGui::SliderFloat(id, &value, minimum, maximum)) state.value.store(value, std::memory_order_relaxed);
-        ImGui::PopItemWidth();
     }
     ImGui::EndDisabled();
 }
@@ -405,12 +438,11 @@ void FloatHookControl(const char* label, const char* id, ValueHook<float>& state
 void IntHookControl(const char* label, const char* id, ValueHook<int>& state) {
     bool enabled = state.enabled.load(std::memory_order_relaxed);
     ImGui::BeginDisabled(!state.available);
-    if (ImGui::Checkbox(label, &enabled)) state.enabled.store(enabled, std::memory_order_relaxed);
+    if (ToggleRow(label, &enabled)) state.enabled.store(enabled, std::memory_order_relaxed);
     if (enabled) {
         int value = state.value.load(std::memory_order_relaxed);
-        ImGui::PushItemWidth(180.0f * g_Scale);
+        ImGui::SetNextItemWidth(-1.0f);
         if (ImGui::InputInt(id, &value)) state.value.store(std::max(0, value), std::memory_order_relaxed);
-        ImGui::PopItemWidth();
     }
     ImGui::EndDisabled();
 }
@@ -418,13 +450,13 @@ void IntHookControl(const char* label, const char* id, ValueHook<int>& state) {
 void BoolHookControl(const char* label, ValueHook<bool>& state) {
     bool enabled = state.enabled.load(std::memory_order_relaxed);
     ImGui::BeginDisabled(!state.available);
-    if (ImGui::Checkbox(label, &enabled)) state.enabled.store(enabled, std::memory_order_relaxed);
+    if (ToggleRow(label, &enabled)) state.enabled.store(enabled, std::memory_order_relaxed);
     ImGui::EndDisabled();
 }
 
 void PatchCheckbox(const char* label, bool* enabled, MemoryPatch& patch) {
     ImGui::BeginDisabled(!g_PatchesReady || !patch.isValid());
-    if (ImGui::Checkbox(label, enabled)) {
+    if (ToggleRow(label, enabled)) {
         if (!(*enabled ? patch.Modify() : patch.Restore())) {
             *enabled = !*enabled;
             LOGE("Failed to toggle patch: %s", label);
@@ -436,6 +468,23 @@ void PatchCheckbox(const char* label, bool* enabled, MemoryPatch& patch) {
     ImGui::EndDisabled();
 }
 
+// Navigation is deliberately drawn as a compact rail rather than a stack of
+// open headers. Standard buttons preserve keyboard/controller navigation.
+bool NavigationItem(const char* label, bool selected, float width) {
+    ImGui::PushStyleColor(ImGuiCol_Button, selected ? ImVec4(0.26f, 0.38f, 0.35f, 1) : ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Text, selected ? ImVec4(0.91f, 0.96f, 0.93f, 1) : ImVec4(0.73f, 0.78f, 0.77f, 1));
+    ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.10f, 0.5f));
+    bool clicked = ImGui::Button(label, ImVec2(width, 30.0f * g_Scale));
+    if (selected) {
+        ImVec2 p = ImGui::GetItemRectMin(), q = ImGui::GetItemRectMax();
+        ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(p.x, p.y + 6.0f * g_Scale),
+            ImVec2(p.x + 3.0f * g_Scale, q.y - 6.0f * g_Scale),
+            ImGui::GetColorU32(ImVec4(0.54f, 0.78f, 0.66f, 1)), 2.0f * g_Scale);
+    }
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(2);
+    return clicked;
+}
 
 void DestroyImGuiLocked() {
     input_bridge::ResetAll();
@@ -484,8 +533,64 @@ void DisableLicensedFeatures() {
     }
 }
 
+// Compact, draggable launcher. The split-V emblem is drawn as vectors so it
+// remains crisp at every density without loading an external image asset.
+void RenderMenuBubble() {
+    const float screenW = ImMax(1.0f, static_cast<float>(g_Width));
+    const float screenH = ImMax(1.0f, static_cast<float>(g_Height));
+    const float size = ImMax(1.0f, ImMin(52.0f * g_Scale, ImMin(screenW, screenH)));
+    if (g_BubblePos.x < 0.0f || g_BubblePos.y < 0.0f)
+        g_BubblePos = ImVec2(screenW - size - 12.0f * g_Scale, screenH * 0.4f);
+    g_BubblePos.x = ImClamp(g_BubblePos.x, 0.0f, ImMax(0.0f, screenW - size));
+    g_BubblePos.y = ImClamp(g_BubblePos.y, 0.0f, ImMax(0.0f, screenH - size));
+
+    ImGui::SetNextWindowPos(g_BubblePos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(size, size), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1, 1));
+    ImGui::Begin("##void-bubble", nullptr, ImGuiWindowFlags_NoDecoration |
+                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                 ImGuiWindowFlags_NoBackground);
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    bool clicked = ImGui::InvisibleButton("##open-menu", ImVec2(size, size), ImGuiButtonFlags_EnableNav);
+    if (ImGui::IsItemActivated()) g_BubbleDragging = false;
+    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 4.0f * g_Scale)) {
+        g_BubbleDragging = true;
+        const ImVec2 delta = ImGui::GetIO().MouseDelta;
+        g_BubblePos.x = ImClamp(g_BubblePos.x + delta.x, 0.0f, ImMax(0.0f, screenW - size));
+        g_BubblePos.y = ImClamp(g_BubblePos.y + delta.y, 0.0f, ImMax(0.0f, screenH - size));
+    }
+    if (clicked && !g_BubbleDragging) g_MenuOpen = true;
+    if (ImGui::IsItemDeactivated()) g_BubbleDragging = false;
+
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImVec2 c(p.x + size * 0.5f, p.y + size * 0.5f);
+    const float r = size * 0.46f;
+    const ImU32 base = ImGui::GetColorU32(ImVec4(0.07f, 0.16f, 0.16f, 1.0f));
+    const ImU32 edge = ImGui::GetColorU32(ImVec4(0.42f, 0.71f, 0.63f, 1.0f));
+    const ImU32 mark = ImGui::GetColorU32(ImVec4(0.91f, 0.96f, 0.91f, 1.0f));
+    draw->AddCircleFilled(c, r, base, 40);
+    draw->AddCircle(c, r - size * 0.035f, edge, 40, ImMax(1.0f, size * 0.025f));
+    // Two offset strokes form a V with a narrow break through its lower point.
+    draw->AddQuadFilled(ImVec2(c.x - size * 0.25f, c.y - size * 0.20f),
+                        ImVec2(c.x - size * 0.13f, c.y - size * 0.20f),
+                        ImVec2(c.x + size * 0.025f, c.y + size * 0.16f),
+                        ImVec2(c.x - size * 0.04f, c.y + size * 0.24f), mark);
+    draw->AddQuadFilled(ImVec2(c.x + size * 0.15f, c.y - size * 0.20f),
+                        ImVec2(c.x + size * 0.26f, c.y - size * 0.20f),
+                        ImVec2(c.x + size * 0.025f, c.y + size * 0.24f),
+                        ImVec2(c.x - size * 0.025f, c.y + size * 0.13f), edge);
+    ImGui::End();
+    ImGui::PopStyleVar(3);
+}
+
 void RenderUI() {
     ImGuiIO& io = ImGui::GetIO();
+    if (!g_MenuOpen) {
+        RenderMenuBubble();
+        return;
+    }
 
     float maxWinW = (g_Width > 0) ? ImMax(160.0f, (float)g_Width - 32.0f) : 320.0f * g_Scale;
     float maxWinH = (g_Height > 0) ? ImMax(140.0f, (float)g_Height - 48.0f) : 260.0f * g_Scale;
@@ -501,7 +606,14 @@ void RenderUI() {
             ImVec2(ImMin(380.0f * g_Scale, maxWinW), ImMin(420.0f * g_Scale, maxWinH)),
             ImGuiCond_FirstUseEver);
 
-    ImGui::Begin("Void Mod");
+    // Ignore an old saved collapsed title bar; the close button now uses the bubble.
+    ImGui::SetNextWindowCollapsed(false, ImGuiCond_Always);
+    ImGui::Begin("Void Mod", &g_MenuOpen, ImGuiWindowFlags_NoCollapse);
+    if (!g_MenuOpen) {
+        ImGui::End();
+        RenderMenuBubble();
+        return;
+    }
 
     if (g_ClampWindowNextFrame && g_Width > 0 && g_Height > 0) {
         g_ClampWindowNextFrame = false;
@@ -522,12 +634,18 @@ void RenderUI() {
     }
 
     if (!g_LicenseValid) {
+        ImGui::Spacing();
+        ImGui::TextColored(ImVec4(0.60f, 0.83f, 0.72f, 1.0f), "AKSES LISENSI");
+        ImGui::TextWrapped("Masuk untuk membuka kontrol Void Mod.");
+        ImGui::Spacing();
         ImGui::TextUnformatted("Masukan Key:");
+        ImGui::SetNextItemWidth(-1.0f);
         ImGui::InputText("##licensekey", g_LicenseInput, sizeof(g_LicenseInput),
                          ImGuiInputTextFlags_CharsUppercase | ImGuiInputTextFlags_Password);
-        if (ImGui::Button("Paste")) g_LicenseAction = 1;
+        const float loginButtonWidth = ImMax(1.0f, (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f);
+        if (ImGui::Button("Paste", ImVec2(loginButtonWidth, 32.0f * g_Scale))) g_LicenseAction = 1;
         ImGui::SameLine();
-        if (ImGui::Button("Login")) { g_LicenseAction = 2; g_LicenseMessage = "Memvalidasi..."; }
+        if (ImGui::Button("Login", ImVec2(loginButtonWidth, 32.0f * g_Scale))) { g_LicenseAction = 2; g_LicenseMessage = "Memvalidasi..."; }
         if (!g_LicenseMessage.empty()) ImGui::TextWrapped("%s", g_LicenseMessage.c_str());
         ImGui::End();
         return;
@@ -547,8 +665,36 @@ void RenderUI() {
             ImGui::Text("Exp: %02d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60);
         }
     }
+    ImGui::Spacing();
     ImGui::Separator();
-    if (ImGui::CollapsingHeader("Player", ImGuiTreeNodeFlags_DefaultOpen)) {
+    ImGui::Spacing();
+    static const char* const pages[] = {"Player", "Economy", "Power-ups", "Game Flow", "Misc"};
+    static const char* const details[] = {"Gerakan dan kontrol", "Pembelian dan saldo", "Durasi dan kecepatan", "Revive dan progres", "Lainnya"};
+    const float availableWidth = ImGui::GetContentRegionAvail().x;
+    const bool compact = availableWidth < 265.0f * g_Scale;
+    const float railWidth = 87.0f * g_Scale;
+    if (compact) {
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        const int columns = availableWidth < 235.0f * g_Scale ? 2 : 3;
+        const float itemWidth = ImMax(1.0f, (availableWidth - (columns - 1) * gap) / columns);
+        for (int i = 0; i < 5; ++i) {
+            if (i % columns != 0) ImGui::SameLine();
+            if (NavigationItem(pages[i], g_SelectedPage == i, itemWidth)) g_SelectedPage = i;
+        }
+        ImGui::Spacing();
+    } else {
+        ImGui::BeginChild("##navigation", ImVec2(railWidth, 0));
+        for (int i = 0; i < 5; ++i)
+            if (NavigationItem(pages[i], g_SelectedPage == i, -1.0f)) g_SelectedPage = i;
+        ImGui::EndChild();
+        ImGui::SameLine();
+    }
+    ImGui::PushID(g_SelectedPage); // Keep scroll positions separate for each page.
+    ImGui::BeginChild("##page", ImVec2(0, 0));
+    ImGui::TextColored(ImVec4(0.60f, 0.83f, 0.72f, 1.0f), "%s", pages[g_SelectedPage]);
+    ImGui::TextDisabled("%s", details[g_SelectedPage]);
+    ImGui::Spacing();
+    if (g_SelectedPage == 0) {
         PatchCheckbox("Jump No Limit", &isJumpLimit, hexPatches.JumpLimit);
         PatchCheckbox("No Low Collision", &isNoLowerCollision, hexPatches.NoLowerCollision);
         PatchCheckbox("No Corner Collision", &isNoCornerCollision, hexPatches.NoCornerCollision);
@@ -560,16 +706,21 @@ void RenderUI() {
         FloatHookControl("Dive Speed", "##dive", g_DiveSpeed, 0.1f, 100.0f);
         FloatHookControl("Roll Duration", "##roll", g_RollDuration, 0.05f, 5.0f);
     }
-    ImGui::Separator();
-    if (ImGui::CollapsingHeader("Economy", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (g_SelectedPage == 1) {
         BoolHookControl("Free Purchase", g_FreeCurrencyPurchase);
         ImGui::BeginDisabled(!g_SetWalletCurrency || !g_WalletReadHook.available);
-        ImGui::InputInt("Coins", &g_NewCoins);
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Coins");
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputInt("##coins-to-set", &g_NewCoins);
         g_NewCoins = std::max(0, g_NewCoins);
-        if (ImGui::Button("Set")) g_QueuedCoins.store(g_NewCoins, std::memory_order_release);
-        ImGui::InputInt("Keys", &g_NewKeys);
+        if (ImGui::Button("Set##coins")) g_QueuedCoins.store(g_NewCoins, std::memory_order_release);
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Keys");
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputInt("##keys-to-set", &g_NewKeys);
         g_NewKeys = std::max(0, g_NewKeys);
-        if (ImGui::Button("Set")) g_QueuedKeys.store(g_NewKeys, std::memory_order_release);
+        if (ImGui::Button("Set##keys")) g_QueuedKeys.store(g_NewKeys, std::memory_order_release);
         if (g_QueuedCoins.load() >= 0 || g_QueuedKeys.load() >= 0) {
             ImGui::TextUnformatted("Waiting for wallet read");
             if (ImGui::Button("Cancel Pending")) {
@@ -579,8 +730,7 @@ void RenderUI() {
         }
         ImGui::EndDisabled();
     }
-    ImGui::Separator();
-    if (ImGui::CollapsingHeader("Power-ups", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (g_SelectedPage == 2) {
         FloatHookControl("Power Duration", "##powerduration", g_PowerDuration, 1.0f, 600.0f);
         FloatHookControl("Magnet Time", "##magnettime", g_MagnetTime, 1.0f, 600.0f);
         FloatHookControl("Jetpack Time", "##jetpacktime", g_JetpackTime, 1.0f, 600.0f);
@@ -590,8 +740,7 @@ void RenderUI() {
         FloatHookControl("2x Score Time", "##doublescoretime", g_DoubleScoreTime, 1.0f, 600.0f);
         FloatHookControl("Jetpack Speed", "##jetpackspeed", g_JetpackSpeed, 1.0f, 300.0f);
     }
-    ImGui::Separator();
-    if (ImGui::CollapsingHeader("Game Flow", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (g_SelectedPage == 3) {
         BoolHookControl("Free Revive", g_FreeRevive);
         BoolHookControl("Auto Revive", g_AutoRevive);
         IntHookControl("Mission Boost", "##missionboost", g_MissionBoost);
@@ -599,10 +748,12 @@ void RenderUI() {
         FloatHookControl("Run Distance", "##distance", g_Distance, 0.0f, 100000.0f);
         FloatHookControl("Time Scale", "##timescale", g_TimeScale, 0.1f, 2.0f);
     }
-    ImGui::Separator();
-    if (ImGui::CollapsingHeader("Misc", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (g_SelectedPage == 4) {
         BoolHookControl("No Ads", g_SkipInterstitial);
+        ImGui::TextDisabled("Iklan selingan");
     }
+    ImGui::EndChild();
+    ImGui::PopID();
     ImGui::End();
 }
 
@@ -697,8 +848,36 @@ Java_com_aide_imgui_ImGuiGLSurfaceView_nativeInit(
         g_Scale = (density >= 1.0f) ? (float)density : 1.0f;
 
         ImGuiStyle& style = ImGui::GetStyle();
-        ImGui::StyleColorsLight();
+        ImGui::StyleColorsDark();
         style.WindowTitleAlign = ImVec2(0.5f, 0.5f);
+        style.ScrollbarSize = 8.0f;
+        style.WindowPadding = ImVec2(12.0f, 10.0f);
+        style.ItemSpacing = ImVec2(6.0f, 6.0f);
+        style.FramePadding = ImVec2(8.0f, 6.0f);
+        // Soft charcoal surfaces with a muted sage accent, never pure black.
+        style.Colors[ImGuiCol_Text] = ImVec4(0.94f, 0.95f, 0.93f, 1.0f);
+        style.Colors[ImGuiCol_TextDisabled] = ImVec4(0.64f, 0.69f, 0.68f, 1.0f);
+        style.Colors[ImGuiCol_WindowBg] = ImVec4(0.18f, 0.20f, 0.21f, 1.0f);
+        style.Colors[ImGuiCol_ChildBg] = ImVec4(0.18f, 0.20f, 0.21f, 1.0f);
+        style.Colors[ImGuiCol_PopupBg] = ImVec4(0.21f, 0.23f, 0.24f, 1.0f);
+        style.Colors[ImGuiCol_Border] = ImVec4(0.36f, 0.40f, 0.40f, 0.65f);
+        style.Colors[ImGuiCol_TitleBg] = ImVec4(0.22f, 0.26f, 0.26f, 1.0f);
+        style.Colors[ImGuiCol_TitleBgActive] = ImVec4(0.25f, 0.30f, 0.29f, 1.0f);
+        style.Colors[ImGuiCol_TitleBgCollapsed] = ImVec4(0.22f, 0.26f, 0.26f, 1.0f);
+        style.Colors[ImGuiCol_FrameBg] = ImVec4(0.25f, 0.28f, 0.29f, 1.0f);
+        style.Colors[ImGuiCol_FrameBgHovered] = ImVec4(0.31f, 0.35f, 0.35f, 1.0f);
+        style.Colors[ImGuiCol_FrameBgActive] = ImVec4(0.34f, 0.40f, 0.38f, 1.0f);
+        style.Colors[ImGuiCol_Button] = ImVec4(0.31f, 0.37f, 0.35f, 1.0f);
+        style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.39f, 0.47f, 0.44f, 1.0f);
+        style.Colors[ImGuiCol_ButtonActive] = ImVec4(0.44f, 0.55f, 0.49f, 1.0f);
+        style.Colors[ImGuiCol_SliderGrab] = ImVec4(0.54f, 0.78f, 0.66f, 1.0f);
+        style.Colors[ImGuiCol_SliderGrabActive] = ImVec4(0.68f, 0.87f, 0.74f, 1.0f);
+        style.Colors[ImGuiCol_ScrollbarBg] = ImVec4(0.18f, 0.20f, 0.21f, 0.0f);
+        style.Colors[ImGuiCol_ScrollbarGrab] = ImVec4(0.40f, 0.45f, 0.44f, 1.0f);
+        style.Colors[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.52f, 0.59f, 0.56f, 1.0f);
+        style.Colors[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.60f, 0.71f, 0.65f, 1.0f);
+        style.Colors[ImGuiCol_Separator] = ImVec4(0.36f, 0.40f, 0.39f, 0.75f);
+        style.Colors[ImGuiCol_TextSelectedBg] = ImVec4(0.34f, 0.56f, 0.47f, 0.70f);
         style.FrameRounding = 6.0f;
         style.GrabRounding = 6.0f;
         style.WindowRounding = 6.0f;
