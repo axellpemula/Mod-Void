@@ -23,8 +23,8 @@ Pengguna menyatakan binary dan dump berasal dari instalasi FRAG 5.8.1 yang sama.
 
 ## Tahapan dan gerbang selesai
 
-1. **Fondasi dan identitas build.** Hook dan kontrol Subway telah dihapus; UI Void Mod dipertahankan dan lisensi dikonfigurasi `frag`/`1.0.0`. Sampel pemetaan binary diperiksa seperti di atas. Build Android, login FRAG dan identitas fungsi masih perlu divalidasi sebelum RVA dipakai.
-2. **Pemetaan runtime.** Buat inventaris class, signature, RVA, field, lifecycle entity dan cara membedakan pemain lokal, tim, lawan, kamera dan pergantian pertandingan. Selesai setelah tervalidasi di perangkat dan aman saat spawn, mati dan keluar match.
+1. **Fondasi dan identitas build.** Hook dan kontrol Subway telah dihapus; UI Void Mod dipertahankan dan lisensi dikonfigurasi `frag`/`1.0.0`. Sampel pemetaan binary diperiksa seperti di atas. Build Android sukses dan pengguna mengonfirmasi login FRAG berhasil. Identitas fungsi runtime masih perlu divalidasi sebelum RVA dipakai.
+2. **Pemetaan runtime.** Inventaris awal ada di `docs/frag-runtime-inventory.md`. Diagnostik status library tersedia di menu Misc tanpa hook; ini belum memetakan entity runtime. Tahap selesai setelah tervalidasi di perangkat dan aman saat spawn, mati dan keluar match.
 3. **ESP.** Mulai dengan box/garis dan filter tim; lanjut nama, jarak, HP dan indikator visibility jika sumbernya terbukti. Uji rotasi layar, resolusi, objek hilang dan perubahan match; matikan dengan toggle.
 4. **Aim.** Setelah daftar entity valid, uji pemilihan target, radius/FOV, smoothing dan pilihan titik target. Periksa agar tidak menargetkan tim, objek mati atau target invalid; toggle off harus mengembalikan input normal.
 5. **Player/Weapon/Ability.** Tambahkan fitur terpilih satu per satu, khusus pemain lokal, reversible dan diuji in-game. Bedakan efek visual dari perilaku server; jangan menganggap shortcut debug berfungsi.
@@ -33,4 +33,4 @@ Pengguna menyatakan binary dan dump berasal dari instalasi FRAG 5.8.1 yang sama.
 
 ## Bypass
 
-Istilah bypass perlu diperjelas: bypass apa yang dimaksud (misalnya pembatasan mode atau deteksi)? Keberadaan kelas anticheat tidak membuktikan bahwa sebuah bypass tersedia atau aman. Jangan menjanjikan anti-ban; server dan kebijakan game berada di luar kendali klien.
+Pengguna meminta bypass anticheat. Keberadaan kelas anticheat tidak membuktikan bahwa sebuah bypass tersedia atau aman; belum ada bypass yang dibuat. Jangan menjanjikan anti-ban; server dan kebijakan game berada di luar kendali klien.

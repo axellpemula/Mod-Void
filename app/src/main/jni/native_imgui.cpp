@@ -128,6 +128,41 @@ double GetMonotonicTimeSeconds() {
 
 
 
+// Inspect only this process's mapping names; never dereference game memory.
+// A name match does not authenticate the game or its binary.
+int CheckLibraryMaps(FILE* maps) {
+    if (!maps) return -1;
+    char line[4096];
+    while (fgets(line, sizeof(line), maps)) {
+        int pathStart = 0;
+        sscanf(line, "%*s %*s %*s %*s %*s %n", &pathStart);
+        if (pathStart <= 0) continue;
+        char* path = line + pathStart;
+        path[strcspn(path, "\r\n")] = '\0';
+        size_t length = strlen(path);
+        const char suffix[] = " (deleted)";
+        if (length >= sizeof(suffix) - 1 &&
+            strcmp(path + length - (sizeof(suffix) - 1), suffix) == 0)
+            path[length - (sizeof(suffix) - 1)] = '\0';
+        const char* name = strrchr(path, '/');
+        if (name && strcmp(name + 1, "libil2cpp.so") == 0) return 1;
+    }
+    return ferror(maps) ? -1 : 0;
+}
+
+int CurrentLibraryStatus() {
+    static double lastCheck = -1.0;
+    static int status = -1;
+    const double now = GetMonotonicTimeSeconds();
+    if (lastCheck < 0.0 || now < lastCheck || now - lastCheck >= 1.0) {
+        FILE* maps = fopen("/proc/self/maps", "r");
+        status = CheckLibraryMaps(maps);
+        if (maps) fclose(maps);
+        lastCheck = now;
+    }
+    return status;
+}
+
 // Compact, draggable launcher. The split-V emblem is drawn as vectors so it
 // remains crisp at every density without loading an external image asset.
 void RenderMenuBubble() {
@@ -288,7 +323,16 @@ void RenderUI() {
     ImGui::TextColored(ImVec4(0.60f, 0.83f, 0.72f, 1.0f), "%s", pages[g_SelectedPage]);
     ImGui::TextDisabled("%s", details[g_SelectedPage]);
     ImGui::Spacing();
-    ImGui::TextWrapped("Fitur FRAG belum tersedia.");
+    if (g_SelectedPage == 4) {
+        const int status = CurrentLibraryStatus();
+        ImGui::TextUnformatted("Status game");
+        if (status > 0) ImGui::TextWrapped("Library game terdeteksi pada proses ini.");
+        else if (status == 0) ImGui::TextWrapped("Library game belum terdeteksi pada proses ini.");
+        else ImGui::TextWrapped("Status library tidak dapat dibaca.");
+        ImGui::TextDisabled("Identitas dan versi belum diverifikasi.");
+    } else {
+        ImGui::TextWrapped("Fitur FRAG belum tersedia.");
+    }
     ImGui::EndChild();
     ImGui::PopID();
     ImGui::End();

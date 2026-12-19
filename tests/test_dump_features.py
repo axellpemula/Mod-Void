@@ -45,6 +45,40 @@ class FoundationTest(unittest.TestCase):
         for label in ('Player', 'Economy', 'Power-ups', 'Game Flow', 'Misc'):
             self.assertIn('"' + label + '"', self.native)
 
+    def test_library_mapping_parser(self):
+        start = self.native.index('int CheckLibraryMaps(FILE* maps)')
+        end = self.native.index('\nint CurrentLibraryStatus()', start)
+        parser = self.native[start:end]
+        harness = r"""
+#include <cstdio>
+#include <cstring>
+#include <cassert>
+""" + parser + r"""
+int check(const char* content) {
+    FILE* f = tmpfile(); assert(f); fputs(content, f); rewind(f);
+    int result = CheckLibraryMaps(f); fclose(f); return result;
+}
+int main() {
+    assert(CheckLibraryMaps(nullptr) == -1);
+    assert(check("1000-2000 r-xp 0000 00:01 42 /data/app/lib/arm64/libil2cpp.so\n") == 1);
+    assert(check("1000-2000 r-xp 0000 00:01 42 /data/app/base.apk!/lib/arm64-v8a/libil2cpp.so\n") == 1);
+    assert(check("1000-2000 r-xp 0000 00:01 42 /data/libil2cpp.so (deleted)\n") == 1);
+    assert(check("1000-2000 r-xp 0000 00:01 42 /data/libil2cpp.so.backup\n") == 0);
+    assert(check("1000-2000 r-xp 0000 00:01 42 /data/libil2cpp.so/other\n") == 0);
+    assert(check("1000-2000 rw-p 0000 00:00 0 [heap]\ninvalid\n") == 0);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            source = pathlib.Path(tmp) / 'maps.cpp'
+            executable = pathlib.Path(tmp) / 'maps-test'
+            source.write_text(harness, encoding='utf-8')
+            subprocess.run(['g++', '-std=c++17', '-Wall', '-Wextra', str(source), '-o', str(executable)], check=True)
+            subprocess.run([str(executable)], check=True)
+        self.assertIn('fopen("/proc/self/maps", "r")', self.native)
+        self.assertIn('Identitas dan versi belum diverifikasi.', self.native)
+        self.assertLess(self.native.index('if (!g_LicenseValid)', self.native.index('void RenderUI()')),
+                        self.native.index('CurrentLibraryStatus()', self.native.index('void RenderUI()')))
+
     def test_custom_widgets_headless(self):
         start = self.native.index('bool ToggleRow(')
         end = self.native.index('\n// Navigation is deliberately', start)
