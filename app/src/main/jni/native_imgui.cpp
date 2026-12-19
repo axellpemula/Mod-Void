@@ -782,7 +782,8 @@ Java_com_aide_imgui_ImGuiGLSurfaceView_nativeInit(
 
         ImGuiStyle& style = ImGui::GetStyle();
         ImGui::StyleColorsLight();
-        style.WindowTitleAlign = ImVec2(0.05f, 0.5f);
+        style.WindowTitleAlign = ImVec2(0.5f, 0.5f);
+        style.ScrollbarSize = 8.0f;
         style.WindowPadding = ImVec2(12.0f, 10.0f);
         style.ItemSpacing = ImVec2(6.0f, 6.0f);
         style.FramePadding = ImVec2(8.0f, 6.0f);

@@ -345,6 +345,8 @@ int main() {
         for removed in ('RVA hanya untuk build', 'Viewport:', 'Override getter saat run'):
             self.assertNotIn(removed, self.native)
         self.assertIn('Jump No Limit', self.native)
+        self.assertIn('style.WindowTitleAlign = ImVec2(0.5f, 0.5f);', self.native)
+        self.assertIn('style.ScrollbarSize = 8.0f;', self.native)
         self.assertIn('ImGuiButtonFlags_EnableNav', self.native)
         self.assertIn('BeginChild("##navigation"', self.native)
         self.assertIn('BeginChild("##page"', self.native)
