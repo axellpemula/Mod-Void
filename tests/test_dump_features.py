@@ -270,7 +270,62 @@ int main() {
         self.assertIn('setInstanceFollowRedirects(false)', client)
         self.assertIn('android.permission.INTERNET', manifest)
         self.assertIn('DisableLicensedFeatures();', self.native)
-        self.assertLess(self.native.index('if (!g_LicenseValid) {', self.native.index('void RenderUI()')), self.native.index('CollapsingHeader("Player"'))
+        self.assertLess(self.native.index('if (!g_LicenseValid) {', self.native.index('void RenderUI()')), self.native.index('static const char* const pages[]'))
+
+    def test_custom_widgets_headless(self):
+        start = self.native.index('bool ToggleRow(')
+        end = self.native.index('\nvoid FloatHookControl', start)
+        toggle = self.native[start:end]
+        start = self.native.index('bool NavigationItem(')
+        end = self.native.index('\n\nvoid DestroyImGuiLocked()', start)
+        navigation = self.native[start:end]
+        harness = r"""
+#include "imgui.h"
+#include "imgui_internal.h"
+#include <cassert>
+float g_Scale = 1.0f;
+""" + toggle + '\n' + navigation + r"""
+int main() {
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(500, 500); io.DeltaTime = 1.0f/60.0f; io.IniFilename = nullptr;
+    unsigned char* pixels; int w, h; io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+    bool enabled = false, disabled = false, selected = false;
+    ImVec2 togglePos, disabledPos, navigationPos;
+    for (int frame = 0; frame < 13; ++frame) {
+        if (frame == 1) io.AddMousePosEvent(togglePos.x, togglePos.y);
+        if (frame == 2) io.AddMouseButtonEvent(0, true);
+        if (frame == 3) io.AddMouseButtonEvent(0, false);
+        if (frame == 5) io.AddMousePosEvent(disabledPos.x, disabledPos.y);
+        if (frame == 6) io.AddMouseButtonEvent(0, true);
+        if (frame == 7) io.AddMouseButtonEvent(0, false);
+        if (frame == 9) io.AddMousePosEvent(navigationPos.x, navigationPos.y);
+        if (frame == 10) io.AddMouseButtonEvent(0, true);
+        if (frame == 11) io.AddMouseButtonEvent(0, false);
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(20,20)); ImGui::SetNextWindowSize(ImVec2(350,300));
+        ImGui::Begin("test");
+        ToggleRow("Jump No Limit", &enabled);
+        if (!frame) { ImVec2 p=ImGui::GetItemRectMin(), q=ImGui::GetItemRectMax(); togglePos=ImVec2((p.x+q.x)/2,(p.y+q.y)/2); assert(q.y-p.y >= 34); }
+        ImGui::BeginDisabled(); ToggleRow("Unavailable", &disabled); ImGui::EndDisabled();
+        if (!frame) { ImVec2 p=ImGui::GetItemRectMin(), q=ImGui::GetItemRectMax(); disabledPos=ImVec2((p.x+q.x)/2,(p.y+q.y)/2); }
+        if (NavigationItem("Economy", selected, 90)) selected = true;
+        if (!frame) { ImVec2 p=ImGui::GetItemRectMin(), q=ImGui::GetItemRectMax(); navigationPos=ImVec2((p.x+q.x)/2,(p.y+q.y)/2); }
+        ImGui::End(); ImGui::Render();
+    }
+    assert(enabled && !disabled && selected);
+    ImGui::DestroyContext();
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            source = pathlib.Path(tmp) / 'ui.cpp'
+            executable = pathlib.Path(tmp) / 'ui-test'
+            source.write_text(harness, encoding='utf-8')
+            imgui = ROOT / 'app/src/main/jni/imgui'
+            subprocess.run(['g++', '-std=c++17', '-I' + str(imgui), str(source),
+                            *[str(imgui / name) for name in ('imgui.cpp', 'imgui_draw.cpp', 'imgui_tables.cpp', 'imgui_widgets.cpp')],
+                            '-o', str(executable)], check=True)
+            subprocess.run([str(executable)], check=True)
 
     def test_progress_and_time_enums(self):
         text = '\n'.join(self.lines)
@@ -290,7 +345,12 @@ int main() {
         for removed in ('RVA hanya untuk build', 'Viewport:', 'Override getter saat run'):
             self.assertNotIn(removed, self.native)
         self.assertIn('Jump No Limit', self.native)
-        self.assertLess(self.native.index('FPS: %.1f'), self.native.index('CollapsingHeader("Player"'))
+        self.assertIn('ImGuiButtonFlags_EnableNav', self.native)
+        self.assertIn('BeginChild("##navigation"', self.native)
+        self.assertIn('BeginChild("##page"', self.native)
+        for name in ('Player', 'Economy', 'Power-ups', 'Game Flow', 'Misc'):
+            self.assertIn('"' + name + '"', self.native)
+        self.assertLess(self.native.index('FPS: %.1f'), self.native.index('static const char* const pages[]'))
 
 
 if __name__ == '__main__':
