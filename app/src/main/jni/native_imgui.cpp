@@ -59,7 +59,7 @@ int64_t g_LicenseExpiryMs = 0;
 double g_LicenseDeadline = 0;
 
 // Patch state is accessed under g_ContextMutex by the render and setup threads.
-ImVec4 g_ClearColor = ImVec4(0.94f, 0.94f, 0.94f, 1.00f);
+ImVec4 g_ClearColor = ImVec4(0.15f, 0.17f, 0.18f, 1.00f);
 struct My_Patches {
     MemoryPatch JumpLimit;
     MemoryPatch NoLowerCollision;
@@ -404,13 +404,13 @@ bool ToggleRow(const char* label, bool* value) {
     bool clicked = ImGui::InvisibleButton("##toggle", ImVec2(width, h), ImGuiButtonFlags_EnableNav);
     if (clicked) *value = !*value;
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    const ImU32 row = ImGui::GetColorU32(ImGui::IsItemHovered() ? ImVec4(0.92f, 0.94f, 0.96f, 1) : ImVec4(0.97f, 0.98f, 0.98f, 1));
+    const ImU32 row = ImGui::GetColorU32(ImGui::IsItemHovered() ? ImVec4(0.31f, 0.34f, 0.35f, 1) : ImVec4(0.25f, 0.28f, 0.29f, 1));
     draw->AddRectFilled(pos, ImVec2(pos.x + width, pos.y + h), row, 6.0f * g_Scale);
     const float trackW = 30.0f * g_Scale, trackH = 17.0f * g_Scale;
     const float right = pos.x + width - 9.0f * g_Scale;
     const float top = pos.y + (h - trackH) * 0.5f;
     draw->AddRectFilled(ImVec2(right - trackW, top), ImVec2(right, top + trackH),
-                        ImGui::GetColorU32(*value ? ImVec4(0.09f, 0.40f, 0.39f, 1) : ImVec4(0.70f, 0.75f, 0.76f, 1)), trackH * 0.5f);
+                        ImGui::GetColorU32(*value ? ImVec4(0.36f, 0.69f, 0.57f, 1) : ImVec4(0.42f, 0.46f, 0.46f, 1)), trackH * 0.5f);
     const float knob = trackH * 0.35f;
     draw->AddCircleFilled(ImVec2(*value ? right - trackH * 0.5f : right - trackW + trackH * 0.5f,
                                   top + trackH * 0.5f), knob, ImGui::GetColorU32(ImVec4(1, 1, 1, 1)));
@@ -471,15 +471,15 @@ void PatchCheckbox(const char* label, bool* enabled, MemoryPatch& patch) {
 // Navigation is deliberately drawn as a compact rail rather than a stack of
 // open headers. Standard buttons preserve keyboard/controller navigation.
 bool NavigationItem(const char* label, bool selected, float width) {
-    ImGui::PushStyleColor(ImGuiCol_Button, selected ? ImVec4(0.85f, 0.92f, 0.90f, 1) : ImVec4(0, 0, 0, 0));
-    ImGui::PushStyleColor(ImGuiCol_Text, selected ? ImVec4(0.06f, 0.31f, 0.30f, 1) : ImVec4(0.30f, 0.36f, 0.38f, 1));
+    ImGui::PushStyleColor(ImGuiCol_Button, selected ? ImVec4(0.26f, 0.38f, 0.35f, 1) : ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Text, selected ? ImVec4(0.91f, 0.96f, 0.93f, 1) : ImVec4(0.73f, 0.78f, 0.77f, 1));
     ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.10f, 0.5f));
     bool clicked = ImGui::Button(label, ImVec2(width, 30.0f * g_Scale));
     if (selected) {
         ImVec2 p = ImGui::GetItemRectMin(), q = ImGui::GetItemRectMax();
         ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(p.x, p.y + 6.0f * g_Scale),
             ImVec2(p.x + 3.0f * g_Scale, q.y - 6.0f * g_Scale),
-            ImGui::GetColorU32(ImVec4(0.09f, 0.40f, 0.39f, 1)), 2.0f * g_Scale);
+            ImGui::GetColorU32(ImVec4(0.54f, 0.78f, 0.66f, 1)), 2.0f * g_Scale);
     }
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(2);
@@ -635,7 +635,7 @@ void RenderUI() {
 
     if (!g_LicenseValid) {
         ImGui::Spacing();
-        ImGui::TextColored(ImVec4(0.09f, 0.40f, 0.39f, 1.0f), "AKSES LISENSI");
+        ImGui::TextColored(ImVec4(0.60f, 0.83f, 0.72f, 1.0f), "AKSES LISENSI");
         ImGui::TextWrapped("Masuk untuk membuka kontrol Void Mod.");
         ImGui::Spacing();
         ImGui::TextUnformatted("Masukan Key:");
@@ -691,7 +691,7 @@ void RenderUI() {
     }
     ImGui::PushID(g_SelectedPage); // Keep scroll positions separate for each page.
     ImGui::BeginChild("##page", ImVec2(0, 0));
-    ImGui::TextColored(ImVec4(0.09f, 0.40f, 0.39f, 1.0f), "%s", pages[g_SelectedPage]);
+    ImGui::TextColored(ImVec4(0.60f, 0.83f, 0.72f, 1.0f), "%s", pages[g_SelectedPage]);
     ImGui::TextDisabled("%s", details[g_SelectedPage]);
     ImGui::Spacing();
     if (g_SelectedPage == 0) {
@@ -847,19 +847,36 @@ Java_com_aide_imgui_ImGuiGLSurfaceView_nativeInit(
         g_Scale = (density >= 1.0f) ? (float)density : 1.0f;
 
         ImGuiStyle& style = ImGui::GetStyle();
-        ImGui::StyleColorsLight();
+        ImGui::StyleColorsDark();
         style.WindowTitleAlign = ImVec2(0.5f, 0.5f);
         style.ScrollbarSize = 8.0f;
         style.WindowPadding = ImVec2(12.0f, 10.0f);
         style.ItemSpacing = ImVec2(6.0f, 6.0f);
         style.FramePadding = ImVec2(8.0f, 6.0f);
-        style.Colors[ImGuiCol_WindowBg] = ImVec4(0.98f, 0.98f, 0.97f, 1.0f);
-        style.Colors[ImGuiCol_TitleBgActive] = ImVec4(0.90f, 0.94f, 0.92f, 1.0f);
-        style.Colors[ImGuiCol_Button] = ImVec4(0.88f, 0.92f, 0.91f, 1.0f);
-        style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.79f, 0.88f, 0.86f, 1.0f);
-        style.Colors[ImGuiCol_ButtonActive] = ImVec4(0.69f, 0.82f, 0.79f, 1.0f);
-        style.Colors[ImGuiCol_SliderGrab] = ImVec4(0.09f, 0.40f, 0.39f, 1.0f);
-        style.Colors[ImGuiCol_SliderGrabActive] = ImVec4(0.06f, 0.31f, 0.30f, 1.0f);
+        // Soft charcoal surfaces with a muted sage accent, never pure black.
+        style.Colors[ImGuiCol_Text] = ImVec4(0.94f, 0.95f, 0.93f, 1.0f);
+        style.Colors[ImGuiCol_TextDisabled] = ImVec4(0.64f, 0.69f, 0.68f, 1.0f);
+        style.Colors[ImGuiCol_WindowBg] = ImVec4(0.18f, 0.20f, 0.21f, 1.0f);
+        style.Colors[ImGuiCol_ChildBg] = ImVec4(0.18f, 0.20f, 0.21f, 1.0f);
+        style.Colors[ImGuiCol_PopupBg] = ImVec4(0.21f, 0.23f, 0.24f, 1.0f);
+        style.Colors[ImGuiCol_Border] = ImVec4(0.36f, 0.40f, 0.40f, 0.65f);
+        style.Colors[ImGuiCol_TitleBg] = ImVec4(0.22f, 0.26f, 0.26f, 1.0f);
+        style.Colors[ImGuiCol_TitleBgActive] = ImVec4(0.25f, 0.30f, 0.29f, 1.0f);
+        style.Colors[ImGuiCol_TitleBgCollapsed] = ImVec4(0.22f, 0.26f, 0.26f, 1.0f);
+        style.Colors[ImGuiCol_FrameBg] = ImVec4(0.25f, 0.28f, 0.29f, 1.0f);
+        style.Colors[ImGuiCol_FrameBgHovered] = ImVec4(0.31f, 0.35f, 0.35f, 1.0f);
+        style.Colors[ImGuiCol_FrameBgActive] = ImVec4(0.34f, 0.40f, 0.38f, 1.0f);
+        style.Colors[ImGuiCol_Button] = ImVec4(0.31f, 0.37f, 0.35f, 1.0f);
+        style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.39f, 0.47f, 0.44f, 1.0f);
+        style.Colors[ImGuiCol_ButtonActive] = ImVec4(0.44f, 0.55f, 0.49f, 1.0f);
+        style.Colors[ImGuiCol_SliderGrab] = ImVec4(0.54f, 0.78f, 0.66f, 1.0f);
+        style.Colors[ImGuiCol_SliderGrabActive] = ImVec4(0.68f, 0.87f, 0.74f, 1.0f);
+        style.Colors[ImGuiCol_ScrollbarBg] = ImVec4(0.18f, 0.20f, 0.21f, 0.0f);
+        style.Colors[ImGuiCol_ScrollbarGrab] = ImVec4(0.40f, 0.45f, 0.44f, 1.0f);
+        style.Colors[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.52f, 0.59f, 0.56f, 1.0f);
+        style.Colors[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.60f, 0.71f, 0.65f, 1.0f);
+        style.Colors[ImGuiCol_Separator] = ImVec4(0.36f, 0.40f, 0.39f, 0.75f);
+        style.Colors[ImGuiCol_TextSelectedBg] = ImVec4(0.34f, 0.56f, 0.47f, 0.70f);
         style.FrameRounding = 6.0f;
         style.GrabRounding = 6.0f;
         style.WindowRounding = 6.0f;
