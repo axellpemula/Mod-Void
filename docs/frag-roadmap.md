@@ -29,7 +29,7 @@ Pengguna menyatakan binary dan dump berasal dari instalasi FRAG 5.8.1 yang sama.
 4. **Aim.** Setelah daftar entity valid, uji pemilihan target, radius/FOV, smoothing dan pilihan titik target. Periksa agar tidak menargetkan tim, objek mati atau target invalid; toggle off harus mengembalikan input normal.
 5. **Player/Weapon/Ability.** Tambahkan fitur terpilih satu per satu, khusus pemain lokal, reversible dan diuji in-game. Bedakan efek visual dari perilaku server; jangan menganggap shortcut debug berfungsi.
 6. **Unlock.** Telusuri dahulu ownership dan penggunaan karakter/skin/augment. Uji preview lokal terpisah dari penggunaan in-game dan persistensi server. Jangan menjanjikan unlock permanen hanya berdasarkan getter.
-7. **Validasi dan rilis.** Uji tiap toggle dua arah, kombinasi, perubahan karakter/match, UI, lisensi dan build arm64; catat mana yang berhasil, terbatas atau belum diuji. Perubahan branch ini memperbarui PR #3 yang terbuka.
+7. **Validasi dan rilis.** Uji tiap toggle dua arah, kombinasi, perubahan karakter/match, UI, lisensi dan build arm64; catat mana yang berhasil, terbatas atau belum diuji. PR #3 sudah di-merge sebelum fondasi FRAG ini; commit FRAG berikutnya belum termasuk dalam PR tersebut.
 
 ## Bypass
 
